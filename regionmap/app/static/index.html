@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RegionMap</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%233a7d44'/%3E%3Cpath d='M2 12l4-5 3 3 2-2 3 4z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <header class="hdr">
+    <div class="brand" title="RegionMap"><span class="logo"></span>RegionMap</div>
+    <div class="search">
+      <input id="search" type="search" placeholder="地名・住所で検索" autocomplete="off" aria-label="地名検索">
+      <ul id="search-results" class="search-results" hidden></ul>
+    </div>
+    <label class="preset">プリセット
+      <select id="preset" aria-label="プリセット">
+        <option value="satoyama">里山</option>
+        <option value="city">市街地</option>
+        <option value="terrain_only">地形だけ</option>
+      </select>
+    </label>
+    <div class="srv" id="srv" aria-live="polite">
+      <span class="dot" id="srv-dot"></span>
+      <span id="srv-text">サーバー: 確認中</span>
+      <button class="icon" id="srv-start" title="起動">▶</button>
+      <button class="icon" id="srv-stop" title="停止">■</button>
+      <button class="icon" id="srv-restart" title="再起動">↻</button>
+    </div>
+    <button class="icon" id="btn-settings" title="設定">⚙</button>
+  </header>
+
+  <main class="main">
+    <div id="map" aria-label="地図"></div>
+
+    <aside class="panel">
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="range" class="on">範囲</button>
+        <button role="tab" data-tab="scale">縮尺</button>
+        <button role="tab" data-tab="veg">植生</button>
+        <button role="tab" data-tab="bld">建物</button>
+        <button role="tab" data-tab="game">ゲーム</button>
+        <button role="tab" data-tab="world">ワールド</button>
+      </nav>
+
+      <!-- 範囲 -->
+      <section class="tab on" id="tab-range" role="tabpanel">
+        <div class="row">
+          <label>名前<input id="p-name" value="新しいマップ" maxlength="48"></label>
+        </div>
+        <div class="row two">
+          <select id="p-list" aria-label="保存したプロジェクト"><option value="">― 保存したプロジェクト ―</option></select>
+          <span class="btns"><button id="p-load">読込</button><button id="p-save">保存</button><button id="p-del" title="削除">✕</button></span>
+        </div>
+        <div class="seg" id="mode" role="radiogroup" aria-label="生成のしかた">
+          <button data-mode="area" class="on" role="radio" aria-checked="true" title="範囲をそのまま作る。ランドマークの外は圧縮できる">エリアマップ</button>
+          <button data-mode="landmarks" role="radio" aria-checked="false" title="ランドマークだけを作り、間を自然な地形と道路でつなぐ">ランドマーク</button>
+        </div>
+        <div class="area-only">
+          <h3>生成範囲 <small>地図で □(四角)・⬠(多角形)・✎(フリーハンド)</small></h3>
+          <div class="grid4">
+            <label>北<input id="b-n" type="number" step="0.0001"></label>
+            <label>南<input id="b-s" type="number" step="0.0001"></label>
+            <label>西<input id="b-w" type="number" step="0.0001"></label>
+            <label>東<input id="b-e" type="number" step="0.0001"></label>
+          </div>
+          <div class="row"><button id="b-view">表示中の地図に合わせる</button><button id="b-zoom">範囲へ移動</button></div>
+          <div id="shape-row" hidden>
+            <div class="row two"><span id="shape-text" class="mono">形: 多角形</span><button id="shape-clear" title="形の外接する四角に戻す">四角に戻す</button></div>
+            <label title="形の外側(作る範囲の四角のうち、形に入らないところ)">形の外側
+              <select id="outside"><option value="flat">平地(マップの外と同じ)</option><option value="sea">海</option></select></label>
+          </div>
+        </div>
+        <h3>ランドマーク <small id="lm-hint">等倍で残す範囲(地図で ★)</small></h3>
+        <ul class="list" id="lm-list"><li class="empty">なし — ランドマークの外は圧縮されません</li></ul>
+        <div class="lm-only">
+          <div class="grid4">
+            <label title="ランドマークとランドマークの間に作る土地の幅">つなぎの幅 (m)<input id="gap" type="number" min="50" max="5000" step="50" value="300"></label>
+            <label title="隣どうしのランドマークを、小さい方の幅のこの割合まで重ねて置きます。重なりの中で地形を切り替え、道路と川をつなぎます(0 = 重ねない)">重なり (%)<input id="overlap" type="number" min="0" max="50" step="5" value="0"></label>
+            <label class="slider" title="つなぎの土地の起伏(1 = 周りのランドマークと同じくらい)">起伏 <b data-v="landmap.relief"></b><input type="range" min="0" max="2" step="0.1" data-p="landmap.relief"></label>
+            <label><input type="checkbox" data-p="landmap.roads"> 連絡道路</label>
+          </div>
+          <div class="layout-box"><canvas id="layout" aria-label="ランドマークの配置図"></canvas><span class="layout-note" id="layout-note">配置図: ランドマークを 1 つ以上描いてください</span></div>
+        </div>
+        <h3>スポーン地点 <small>地図で ✚</small></h3>
+        <div class="row two"><span id="spawn-text" class="mono">範囲の中心</span><button id="spawn-clear">中心に戻す</button></div>
+      </section>
+
+      <!-- 縮尺 -->
+      <section class="tab" id="tab-scale" role="tabpanel">
+        <div class="rec" id="rec-box">推奨: <b id="rec-scale">–</b> m/ブロック <button id="rec-use">推奨値を使う</button>
+          <ul id="rec-reasons"></ul></div>
+        <div class="row two">
+          <label title="0.1 m 刻み(0.1〜1000 m)。空欄にすると推奨値で自動">1 ブロック = <b id="scale-val">自動</b> m
+            <input id="scale" type="number" min="0.1" max="1000" step="0.1" placeholder="自動"></label>
+          <button id="scale-auto" type="button">自動に戻す</button>
+        </div>
+        <div class="row two area-only">
+          <label>投影法<select id="projection"><option value="tmerc">横メルカトル(推奨)</option><option value="equirect">正距円筒</option></select></label>
+          <label><input type="checkbox" id="show-grid" checked> 区画の格子を表示</label>
+        </div>
+        <h3 class="area-only">ランドマークの外の圧縮</h3>
+        <h3 class="lm-only">ランドマークとつなぎの土地の境目</h3>
+        <label class="slider area-only">圧縮率 k = <b id="k-val">4</b>
+          <input id="compress" type="range" min="1" max="10" step="0.5" value="4"></label>
+        <label class="area-only" title="2次元: ランドマークの周りだけがなめらかに変形します。軸ごと: 以前の方式(ランドマークを通る縦横の帯が等倍になり、帯の中が片方向につぶれます)">圧縮のしかた<select id="warp"><option value="2d">2次元(自然・推奨)</option><option value="axis">軸ごと(以前の方式)</option></select></label>
+        <div class="row two">
+          <label>境目のなめらかさ (m)<input id="blend" type="number" min="0" max="2000" step="10" value="100"></label>
+          <label class="area-only"><input type="checkbox" data-p="terrain.relief_follows_compression"> 高さも縮める</label>
+        </div>
+        <h3>高さ</h3>
+        <div class="row two">
+          <label>換算<select id="vmode"><option value="auto">自動(低い所は等倍・山だけ圧縮)</option><option value="linear">一定の比率</option></select></label>
+          <label>1 ブロック = (m)<input id="vscale" type="number" min="0.1" max="200" step="0.1" value="1" disabled></label>
+        </div>
+        <div class="info" id="elev-info">標高: –</div>
+        <div class="row two">
+          <label>崖を石にする傾き<input type="number" step="0.1" min="0.3" max="5" data-p="terrain.cliff_slope"></label>
+          <label>標高データ<select data-p="terrain.dem"><option value="auto">自動</option><option value="gsi">国土地理院</option><option value="terrarium">世界(AWS)</option></select></label>
+        </div>
+      </section>
+
+      <!-- 植生 -->
+      <section class="tab" id="tab-veg" role="tabpanel">
+        <h3>地物</h3>
+        <div class="chips">
+          <label><input type="checkbox" data-p="features.roads"> 道路</label>
+          <label><input type="checkbox" data-p="features.buildings"> 建物</label>
+          <label><input type="checkbox" data-p="features.water"> 川・池</label>
+          <label><input type="checkbox" data-p="features.farmland"> 田畑</label>
+          <label><input type="checkbox" data-p="features.forest"> 森</label>
+          <label><input type="checkbox" data-p="landuse_infer.enabled"> 土地利用を推定</label>
+        </div>
+        <h3>植生</h3>
+        <div class="grid3">
+          <label>気候<select id="climate" data-p="vegetation.climate">
+            <option value="temperate_jp">温帯(日本)</option><option value="temperate_broadleaf">温帯(広葉樹)</option>
+            <option value="boreal">寒冷地</option><option value="dry">乾燥地</option><option value="tropical">熱帯</option></select></label>
+          <label class="slider">木の密度 <b data-v="vegetation.density"></b><input type="range" min="0" max="2" step="0.1" data-p="vegetation.density"></label>
+          <label class="slider">草花 <b data-v="vegetation.plants"></b><input type="range" min="0" max="3" step="0.1" data-p="vegetation.plants"></label>
+        </div>
+        <div class="species" id="species"></div>
+        <div class="grid4">
+          <label>スギの高さ<input type="number" min="3" max="40" data-p="vegetation.cedar_height.0"></label>
+          <label>〜<input type="number" min="3" max="40" data-p="vegetation.cedar_height.1"></label>
+          <label>広葉樹の高さ<input type="number" min="3" max="30" data-p="vegetation.broadleaf_height.0"></label>
+          <label>〜<input type="number" min="3" max="30" data-p="vegetation.broadleaf_height.1"></label>
+        </div>
+      </section>
+
+      <!-- 建物 -->
+      <section class="tab" id="tab-bld" role="tabpanel">
+        <h3>建物の様式 <small>割合 (%) は、同じ建物に合う様式どうしで比べます</small></h3>
+        <div class="grid5">
+          <label>和風住宅<input type="number" min="0" max="100" step="5" data-p="buildings.styles.house_jp"></label>
+          <label>現代住宅<input type="number" min="0" max="100" step="5" data-p="buildings.styles.house_modern"></label>
+          <label>マンション<input type="number" min="0" max="100" step="5" data-p="buildings.styles.apartment"></label>
+          <label>オフィス<input type="number" min="0" max="100" step="5" data-p="buildings.styles.office"></label>
+          <label>店舗<input type="number" min="0" max="100" step="5" data-p="buildings.styles.shop"></label>
+        </div>
+        <div class="grid4">
+          <label title="階数の分からない建物の高さ">階数の推定<select data-p="buildings.infer_levels"><option value="auto">自動(密集地は高く)</option><option value="rural">郊外</option><option value="urban">都心</option></select></label>
+          <label>階数(不明時)<input type="number" min="1" max="10" data-p="buildings.default_levels"></label>
+          <label>屋根<select data-p="buildings.roof_shape"><option value="hip">寄棟</option><option value="gable">切妻</option><option value="flat">平ら</option></select></label>
+          <label>電柱の間隔 m<input type="number" min="10" max="200" data-p="objects.poles.spacing_m"></label>
+          <label>街灯の間隔 m<input type="number" min="10" max="200" data-p="objects.street_lights.spacing_m"></label>
+        </div>
+        <div class="chips">
+          <label><input type="checkbox" data-p="objects.poles.on"> 電柱</label>
+          <label><input type="checkbox" data-p="objects.street_lights.on"> 街灯</label>
+          <label><input type="checkbox" data-p="objects.towers.on"> 送電鉄塔</label>
+          <label><input type="checkbox" data-p="objects.guardrails.on"> ガードレール</label>
+          <label><input type="checkbox" data-p="objects.crops.on"> 作物と水路</label>
+          <label><input type="checkbox" data-p="objects.centre_lines.on"> センターライン</label>
+          <label><input type="checkbox" data-p="objects.bridge_rails.on"> 橋の欄干</label>
+          <label title="日本国内のみ。OSM に無い建物を国土地理院のベクトルタイルで補います"><input type="checkbox" id="gsi-bld"> 国土地理院の建物</label>
+          <label title="OSM の電波塔・展望塔・煙突・給水塔を形にします"><input type="checkbox" data-p="objects.structures.on"> タワー・煙突</label>
+          <label title="OSM に土地利用が無い所を、航空写真(日本: 国土地理院、海外: Sentinel-2)から森・草地・畑・市街地に分けます。地図の右上で判定結果を重ねて見られます"><input type="checkbox" data-p="landcover.aerial"> 航空写真で土地利用</label>
+          <label title="日本国内のみ。いちばん細かい航空写真(国土地理院、約 0.5 m)で舗装道路の幅を測り、路線ごとの平均の幅で端から端まで同じ幅にします。写真ではっきり測れない路線は OSM の幅のままです"><input type="checkbox" data-p="pavement.aerial"> 航空写真で道路の幅</label>
+          <label><input type="checkbox" data-p="buildings.balconies"> ベランダ</label>
+          <label><input type="checkbox" data-p="buildings.eaves"> 軒</label>
+        </div>
+      </section>
+
+      <!-- ゲーム -->
+      <section class="tab" id="tab-game" role="tabpanel">
+        <div class="row two">
+          <label>対象<select id="g-target"><option value="__new__">これから生成するワールド</option></select></label>
+          <button id="g-save" class="primary">保存して適用</button>
+        </div>
+        <div class="grid3">
+          <label>モード<select data-g="properties.gamemode"><option value="survival">サバイバル</option><option value="creative">クリエイティブ</option><option value="adventure">アドベンチャー</option></select></label>
+          <label>難易度<select data-g="properties.difficulty"><option value="peaceful">ピース</option><option value="easy">イージー</option><option value="normal">ノーマル</option><option value="hard">ハード</option></select></label>
+          <label>既定の権限<select data-g="default_permission"><option value="visitor">見学者</option><option value="member">メンバー</option><option value="operator">オペレーター</option></select></label>
+          <label>最大人数<input type="number" min="1" max="30" data-g="properties.max-players"></label>
+          <label>描画距離<input type="number" min="4" max="32" data-g="properties.view-distance"></label>
+          <label><input type="checkbox" data-g="properties.allow-cheats" data-bool="1"> チート</label>
+        </div>
+        <h3>ルール</h3>
+        <div class="chips" id="rules"></div>
+        <h3>参加者の権限 <small>名前で指定(参加時に自動で適用)</small></h3>
+        <ul class="list" id="players"></ul>
+        <div class="row two"><input id="pl-name" placeholder="プレイヤー名" maxlength="32"><span class="btns">
+          <select id="pl-role"><option value="operator">オペレーター</option><option value="member">メンバー</option><option value="visitor">見学者</option></select>
+          <button id="pl-add">追加</button><button id="pl-ban" title="出入り禁止にする">禁止</button></span></div>
+        <label class="warn-line"><input type="checkbox" data-g="lan_workaround"> ゲーム機の LAN 接続の回避策(online-mode を切る)</label>
+        <p class="note" id="g-note">回避策が有効な間は名前を偽って入れます。LAN 内だけで使ってください。</p>
+        <div class="row two">
+          <label title="1 ポートにつき 1 人まで(BDS-23121)">UDP ポート(同時に入れる人数)<input data-g="udp_ports" placeholder="19140-19149"></label>
+          <label title="外部公開用: [公開IP:]外部ポート:内部ポート。インターネット公開は BDS の不具合が直るまで使えません">外部公開の割り当て(任意)<input data-g="public_mapping" placeholder="例 203.0.113.5:19140-19149:19140-19149"></label>
+        </div>
+      </section>
+
+      <!-- ワールド -->
+      <section class="tab" id="tab-world" role="tabpanel">
+        <div class="row two">
+          <label>生成先<input id="w-target" placeholder="ワールド名" maxlength="48"></label>
+          <span class="btns"><label class="file">読み込み<input type="file" id="w-import" accept=".mcworld,.zip"></label></span>
+        </div>
+        <ul class="worlds" id="worlds"></ul>
+        <details id="d-backups"><summary>バックアップ</summary><ul class="list small" id="backups"></ul></details>
+        <details id="d-jobs"><summary>ジョブの履歴</summary><ul class="list small" id="jobs"></ul></details>
+        <details id="d-bds"><summary>Bedrock Dedicated Server</summary>
+          <div class="info" id="bds-info">–</div>
+          <div class="row"><button id="bds-check">更新を確認</button></div>
+          <div id="bds-update" hidden>
+            <label><input type="checkbox" id="bds-eula"> <a href="https://www.minecraft.net/eula" target="_blank" rel="noopener">Minecraft EULA</a> と <a href="https://go.microsoft.com/fwlink/?LinkId=521839" target="_blank" rel="noopener">プライバシーポリシー</a> に同意する</label>
+            <button id="bds-install" class="primary">更新する</button>
+          </div>
+        </details>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="bar">
+    <div class="stats" id="stats">
+      <span title="マップの大きさ">▦ <b id="st-size">–</b></span>
+      <span title="区画数">⧉ <b id="st-tiles">–</b></span>
+      <span title="推定容量">💾 <b id="st-bytes">–</b></span>
+      <span title="推定時間">⏱ <b id="st-time">–</b></span>
+      <span title="高さの範囲">↕ <b id="st-y">–</b></span>
+      <button class="warnbtn" id="st-warn" hidden>⚠ <b id="st-warn-n">0</b></button>
+    </div>
+    <div class="actions">
+      <button id="btn-preview">プレビュー</button>
+      <button id="btn-generate" class="primary">生成</button>
+      <button id="btn-cancel" disabled>キャンセル</button>
+    </div>
+    <div class="prog"><div class="progbar"><i id="prog-fill"></i></div><span id="prog-text">待機中</span></div>
+    <button class="icon" id="btn-log" title="ログ">☰</button>
+  </footer>
+
+  <div class="drawer" id="drawer" hidden>
+    <div class="dtabs"><button data-d="job" class="on">ジョブ</button><button data-d="srv">サーバー</button><button class="icon" id="drawer-close">✕</button></div>
+    <pre id="log-job" class="log"></pre>
+    <div id="log-srv-wrap" hidden><pre id="log-srv" class="log"></pre>
+      <form id="console" class="console"><input id="console-in" placeholder="コンソールのコマンド(例: list)" maxlength="400" autocomplete="off"><button>送信</button></form></div>
+  </div>
+  <div class="toasts" id="toasts" aria-live="assertive"></div>
+</div>
+
+<dialog id="dlg-login">
+  <form method="dialog" id="login-form">
+    <h2>RegionMap にログイン</h2>
+    <p>アプリを起動した PC の <code>data/token.txt</code> に書かれている合言葉を入力してください。</p>
+    <input id="login-token" type="password" autocomplete="current-password" required aria-label="合言葉">
+    <p class="err" id="login-err"></p>
+    <button class="primary">ログイン</button>
+  </form>
+</dialog>
+
+<dialog id="dlg-settings">
+  <form method="dialog" id="settings-form">
+    <h2>設定</h2>
+    <label>地図タイルの URL<input name="tile_url"></label>
+    <div class="grid3">
+      <label>並列数<input name="workers" type="number" min="1" max="16"></label>
+      <label>容量の上限 (GB)<input name="budget_gb" type="number" min="0.1" step="0.1"></label>
+      <label>時間の上限 (時間)<input name="max_h" type="number" min="0.1" step="0.1"></label>
+      <label>バックアップの保持数<input name="backup_keep" type="number" min="1" max="100"></label>
+      <label>自動バックアップ間隔 (時間)<input name="backup_interval_h" type="number" min="0" step="0.5"></label>
+      <label>画面の公開範囲<select name="host"><option value="0.0.0.0">LAN 内</option><option value="127.0.0.1">この PC だけ</option></select></label>
+    </div>
+    <label><input type="checkbox" name="autostart_server"> アプリの起動時にサーバーも起動する</label>
+    <p class="note">公開範囲の変更はアプリの再起動後に有効になります。</p>
+    <div class="row"><button type="button" id="token-reset">合言葉を作り直す</button><span id="token-new" class="mono"></span></div>
+    <h3>公開地図 <small>遊ぶ人がスマホなどで見る地図。この画面とは別のポートで、ゲームの中に出る合言葉で見られます</small></h3>
+    <div class="grid3">
+      <label><input type="checkbox" name="map_on"> 公開地図を出す</label>
+      <label>ポート<input name="map_port" type="number" min="1024" max="65535"></label>
+    </div>
+    <label title="インターネットに公開するときは、ポート開放やトンネルで外から開けるアドレス。空欄ならこの PC の LAN のアドレス">ゲームに表示する地図の URL<input name="map_url" placeholder="空欄ならこの PC の LAN のアドレス"></label>
+    <div class="row"><span>地図の合言葉: <b id="map-pass" class="mono"></b></span><button type="button" id="map-pass-new" title="今の合言葉で見ている人は見られなくなります。ゲームの中の表示はサーバーの再起動後に変わります">作り直す</button></div>
+    <div class="row end"><button value="cancel">閉じる</button><button id="settings-save" class="primary" value="save">保存</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-confirm">
+  <form method="dialog">
+    <h2 id="cf-title">確認</h2>
+    <p id="cf-text"></p>
+    <input id="cf-input" hidden autocomplete="off">
+    <label id="cf-check-wrap" hidden><input type="checkbox" id="cf-check" checked> <span id="cf-check-text"></span></label>
+    <div class="row end"><button value="cancel">やめる</button><button value="ok" class="primary" id="cf-ok">実行</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-setup">
+  <form method="dialog">
+    <h2>はじめに: サーバーの準備</h2>
+    <p>マイクラ統合版のサーバー(Bedrock Dedicated Server)をこの PC に入れます。サーバー本体はアプリに含まれていないので、Mojang の公式サイトからダウンロードします(約 100 MB)。</p>
+    <label><input type="checkbox" id="setup-eula"> <span><a href="https://www.minecraft.net/eula" target="_blank" rel="noopener">Minecraft EULA</a> と <a href="https://go.microsoft.com/fwlink/?LinkId=521839" target="_blank" rel="noopener">プライバシーポリシー</a> を読み、同意します</span></label>
+    <h3>LAN に公開するためのファイアウォールの設定</h3>
+    <p class="note" id="setup-ips"></p>
+    <pre class="log" id="setup-fw" style="max-height:140px"></pre>
+    <p class="err" id="setup-err"></p>
+    <div class="row end"><button value="later">あとで</button><button type="button" class="primary" id="setup-install">同意してインストール</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-warn">
+  <form method="dialog"><h2>注意</h2><ul id="warn-list"></ul><div class="row end"><button value="ok" class="primary">閉じる</button></div></form>
+</dialog>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

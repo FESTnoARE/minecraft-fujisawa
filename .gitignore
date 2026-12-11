@@ -1,0 +1,18 @@
+# generated / downloaded data (large, machine-specific, may hold tokens)
+/data/
+/server/
+/dist/
+/downloads/
+/backups/
+/jobs/
+/logs/
+/out/
+/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# secrets
+/data/token.txt
+# launcher build outputs
+launcher/start-regionmap
+launcher/*.exe

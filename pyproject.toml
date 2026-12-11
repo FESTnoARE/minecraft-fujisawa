@@ -1,0 +1,33 @@
+[project]
+name = "regionmap"
+version = "0.1.0"
+description = "Generate Minecraft Bedrock worlds from real terrain and OpenStreetMap, and host them on a LAN"
+readme = "PLAN.md"
+requires-python = ">=3.11,<3.14"
+# Only permissively licensed dependencies (see PLAN.md appendix D).
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "shapely>=2.0",
+    "pillow>=10",
+    "requests>=2.31",
+    "pyproj>=3.7.2",
+    "fastapi>=0.143.0",
+    "uvicorn[standard]>=0.54.0",
+    "python-multipart>=0.0.32",
+]
+
+[project.optional-dependencies]
+fast = ["google-crc32c>=1.5"]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=8",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

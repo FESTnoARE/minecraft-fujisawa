@@ -1,0 +1,60 @@
+{
+ "schema": 1,
+ "name": "Zermatt",
+ "region": {
+  "bbox": [
+   46.005,
+   7.735,
+   46.03,
+   7.765
+  ],
+  "scale": 1.0,
+  "projection": "tmerc",
+  "origin": [
+   46.0175,
+   7.75
+  ],
+  "compress": 4.0,
+  "blend_m": 100.0,
+  "landmarks": [],
+  "vertical": {
+   "base_elev": 1581.9788010723266,
+   "base_y": -58,
+   "m_per_block": 1.0,
+   "knee_lo": 1702.0288010723266,
+   "knee_hi": 1742.0288010723266,
+   "upper_m_per_block": 3.850367271567046,
+   "top_y": 285
+  }
+ },
+ "preset": "satoyama",
+ "params": {
+  "vegetation": {
+   "climate": "boreal",
+   "species": {
+    "cedar": 75,
+    "birch": 25,
+    "oak": 0
+   }
+  }
+ },
+ "game": {
+  "properties": {
+   "server-name": "RegionMap Server",
+   "gamemode": "creative",
+   "force-gamemode": "false",
+   "difficulty": "easy",
+   "allow-cheats": "true",
+   "max-players": "10",
+   "view-distance": "16",
+   "tick-distance": "4",
+   "player-idle-timeout": "30"
+  },
+  "gamerules": {},
+  "default_permission": "member",
+  "players": {},
+  "banned": [],
+  "lan_workaround": true
+ },
+ "sources": {}
+}
