@@ -1,0 +1,66 @@
+{
+ "schema": 1,
+ "name": "Fujisawa",
+ "region": {
+  "bbox": [
+   38.775,
+   141.265,
+   38.915,
+   141.43
+  ],
+  "scale": 1.0,
+  "projection": "equirect",
+  "origin": [
+   38.845,
+   141.3475
+  ],
+  "compress": 4.0,
+  "blend_m": 100.0,
+  "landmarks": [],
+  "vertical": {
+   "base_elev": 10.0,
+   "base_y": -58,
+   "m_per_block": 1.0,
+   "knee_lo": 130.0,
+   "knee_hi": 170.0,
+   "upper_m_per_block": 1.64,
+   "top_y": 285
+  }
+ },
+ "preset": "satoyama",
+ "params": {
+  "world": {
+   "spawn": [
+    38.8655,
+    141.3533
+   ]
+  },
+  "buildings": {
+   "sources": [
+    "osm"
+   ]
+  }
+ },
+ "game": {
+  "properties": {
+   "server-name": "RegionMap Server",
+   "gamemode": "creative",
+   "force-gamemode": "false",
+   "difficulty": "easy",
+   "allow-cheats": "true",
+   "max-players": "10",
+   "view-distance": "16",
+   "tick-distance": "4",
+   "player-idle-timeout": "30"
+  },
+  "gamerules": {},
+  "default_permission": "member",
+  "players": {},
+  "banned": [],
+  "lan_workaround": true
+ },
+ "sources": {
+  "osm": "data/osm/fujisawa.json",
+  "dem": "gsi"
+ }
+}

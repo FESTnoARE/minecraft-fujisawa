@@ -1,0 +1,29 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "regionmap",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": [
+        "-m",
+        "regionmap.app",
+        "--port",
+        "8765"
+      ],
+      "port": 8765
+    },
+    {
+      "name": "regionmap-windows",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "-m",
+        "regionmap.app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8765"
+      ],
+      "port": 8765
+    }
+  ]
+}
