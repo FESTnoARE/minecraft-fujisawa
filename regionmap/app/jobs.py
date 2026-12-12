@@ -8,8 +8,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from .. import pipeline
-from ..project import Project
+from .generation import execute_generation
 
 STATES = ("queued", "running", "done", "failed", "cancelled", "interrupted")
 
@@ -145,8 +144,6 @@ class JobManager:
         j.save()
         j.emit("status", status="running")
         try:
-            project = Project.from_dict(j.project)
-
             def log(msg):
                 j.emit("log", msg=str(msg))
 
@@ -154,25 +151,16 @@ class JobManager:
                 j.progress, j.eta = [n, total], eta
                 j.emit("progress", done=n, total=total, eta=eta, tile=list(tile) if tile else None)
 
-            world_path = None
-            before = after = None
-            if j.kind == "generate":
-                world_path = self.hooks["world_path"](j.world)
-                before = (lambda: self.hooks["before_commit"](j.world)) if "before_commit" in self.hooks else None
-                after = (lambda: self.hooks["after_commit"](j.world)) if "after_commit" in self.hooks else None
-            res = pipeline.run(project, j.dir, world_path=world_path, area=j.area, workers=self.cfg.workers,
-                               preview=True, log=log, progress=progress, cancel=j.cancel, level_name=j.world,
-                               before_commit=before, after_commit=after)
-            j.result = res
+            j.result = execute_generation(j, self.cfg, self.hooks, log=log, progress=progress)
             j.status = "done"
-            if j.kind == "generate" and "on_generated" in self.hooks:
-                self.hooks["on_generated"](j.world, project, res)
-        except (pipeline.Cancelled, InterruptedError):
-            j.status = "cancelled"
-        except Exception as ex:  # report everything to the UI
-            j.status = "failed"
-            j.error = f"{type(ex).__name__}: {ex}"
-            j.emit("log", msg=traceback.format_exc())
+        except Exception as ex:
+            from .. import pipeline
+            if isinstance(ex, (pipeline.Cancelled, InterruptedError)):
+                j.status = "cancelled"
+            else:
+                j.status = "failed"
+                j.error = f"{type(ex).__name__}: {ex}"
+                j.emit("log", msg=traceback.format_exc())
         j.finished = time.time()
         j.save()
         j.emit("status", status=j.status, error=j.error, result=j.result)
