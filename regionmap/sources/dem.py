@@ -7,8 +7,8 @@
 
 import io
 import math
-from collections import OrderedDict
 import os
+from collections import OrderedDict
 import threading
 import time
 import warnings
@@ -78,7 +78,7 @@ class TileSet:
         self.name, self.url, self.zoom, self.decode = name, url, zoom, decode
 
     def tile(self, x, y):
-        key = (self.name, x, y)
+        key = (self.name, self.zoom, x, y)
         cached, found = _cache_get(key)
         if found:
             return cached

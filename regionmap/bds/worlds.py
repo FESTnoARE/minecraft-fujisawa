@@ -270,8 +270,8 @@ class WorldStore:
             lengths = None
             if active_running:
                 # Do not query the file list until save hold has completed.
+                held = True  # query may time out after the command has already reached BDS
                 self.bds.query("save hold", r"Data saved|Saving|already", timeout=30)
-                held = True
                 time.sleep(0.5)
                 line = None
                 for _ in range(30):
@@ -341,7 +341,10 @@ class WorldStore:
                 raise
             finally:
                 if held:
-                    self.bds.command("save resume")
+                    try:
+                        self.bds.command("save resume")
+                    except Exception as resume_error:
+                        print(f"save resume failed after export: {resume_error}", flush=True)
 
     def backup(self, name, reason="manual"):
         with self.lock:

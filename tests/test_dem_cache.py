@@ -40,3 +40,22 @@ def test_decoded_tile_larger_than_budget_is_not_cached(monkeypatch):
 
     assert not dem._tiles
     assert dem._cache_bytes == 0
+
+
+def test_tile_cache_key_includes_zoom_level(tmp_path, monkeypatch):
+    monkeypatch.setattr(dem, "CACHE", tmp_path)
+    monkeypatch.setattr(dem, "_tiles", OrderedDict())
+    monkeypatch.setattr(dem, "_cache_bytes", 0)
+    monkeypatch.setattr(dem, "DEM_CACHE_MAX_BYTES", 1024)
+    monkeypatch.setattr(dem, "DEM_CACHE_MAX_TILES", 8)
+
+    for zoom in (1, 2):
+        path = tmp_path / "shared" / str(zoom) / "0" / "0.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"tile")
+
+    low = dem.TileSet("shared", "", 1, lambda _: np.array([1], dtype=np.float32))
+    high = dem.TileSet("shared", "", 2, lambda _: np.array([2], dtype=np.float32))
+
+    assert low.tile(0, 0)[0] == 1
+    assert high.tile(0, 0)[0] == 2
