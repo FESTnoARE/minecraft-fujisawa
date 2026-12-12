@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import AppConfig
 from .configuration import ConfigurationError, update_config
 from .jobs import JobManager
+from .session import SessionError, SessionService
 
 STATIC = Path(__file__).resolve().parent / "static"
 NAME_RE = re.compile(r"^[A-Za-z0-9぀-ヿ一-鿿_\- ]{1,48}$")
@@ -28,6 +29,7 @@ def create_app(cfg: AppConfig = None, bds=None, worlds=None):
     cfg = cfg or AppConfig.load()
     if not cfg.token_hash:
         cfg.new_token()
+    sessions = SessionService(cfg)
     app = FastAPI(title="RegionMap", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.cfg = cfg
     hooks = {}
@@ -38,17 +40,16 @@ def create_app(cfg: AppConfig = None, bds=None, worlds=None):
     app.state.shutdown = None  # set by __main__: stops the app (and BDS, saving the world)
     # ------------------------------------------------------------ auth
     def authed(request: Request):
-        tok = request.cookies.get("rm_token")
-        h = request.headers.get("authorization", "")
-        if h.lower().startswith("bearer "):
-            tok = h[7:].strip()
-        if not cfg.check_token(tok):
-            raise HTTPException(401, "認証が必要です")
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
-            origin = request.headers.get("origin")
-            if origin and re.sub(r"^https?://", "", origin) != request.headers.get("host"):
-                raise HTTPException(403, "送信元が一致しません")
-        return True
+        try:
+            return sessions.authenticate(
+                cookie_token=request.cookies.get("rm_token"),
+                authorization=request.headers.get("authorization", ""),
+                method=request.method,
+                origin=request.headers.get("origin"),
+                host=request.headers.get("host"),
+            )
+        except SessionError as ex:
+            raise HTTPException(ex.status_code, str(ex))
 
     A = Depends(authed)
 
@@ -69,7 +70,7 @@ def create_app(cfg: AppConfig = None, bds=None, worlds=None):
     async def login(request: Request, response: Response):
         body = await request.json()
         tok = (body or {}).get("token", "")
-        if not cfg.check_token(tok):
+        if not sessions.accepts_login(tok):
             time.sleep(0.5)
             raise HTTPException(401, "トークンが違います")
         response.set_cookie("rm_token", tok, httponly=True, samesite="strict", max_age=3600 * 24 * 180)
@@ -82,11 +83,7 @@ def create_app(cfg: AppConfig = None, bds=None, worlds=None):
 
     @app.get("/api/session", dependencies=[A])
     def session():
-        return {"ok": True, "config": {"tile_url": cfg.tile_url, "workers": cfg.workers, "language": cfg.language,
-                                       "budget_bytes": cfg.budget_bytes, "max_seconds": cfg.max_seconds,
-                                       "host": cfg.host, "port": cfg.port, "map_on": cfg.map_on,
-                                       "map_port": cfg.map_port, "map_url": cfg.map_url,
-                                       "map_passphrase": cfg.map_passphrase}}
+        return sessions.dashboard_session()
 
     @app.put("/api/config", dependencies=[A])
     async def put_config(request: Request):
