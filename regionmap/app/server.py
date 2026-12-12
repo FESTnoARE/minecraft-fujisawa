@@ -1,5 +1,6 @@
 """FastAPI application: REST + SSE for the dashboard."""
 
+import asyncio
 import time
 from pathlib import Path
 
@@ -65,7 +66,7 @@ def create_app(cfg: AppConfig = None, bds=None, worlds=None):
         body = await request.json()
         tok = (body or {}).get("token", "")
         if not sessions.accepts_login(tok):
-            time.sleep(0.5)
+            await asyncio.sleep(0.5)
             raise HTTPException(401, "トークンが違います")
         response.set_cookie("rm_token", tok, httponly=True, samesite="strict", max_age=3600 * 24 * 180)
         return {"ok": True}

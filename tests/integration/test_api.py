@@ -1,4 +1,7 @@
 import pytest
+import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 pytestmark = pytest.mark.integration
 from fastapi.testclient import TestClient
@@ -96,3 +99,25 @@ def test_shutdown_api(client, monkeypatch):
     assert c.post("/api/shutdown?force=true").status_code == 200 and calls == [1]
     monkeypatch.setattr(jobs, "active", lambda: None)
     assert c.post("/api/shutdown").status_code == 200 and calls == [1, 1]
+
+
+
+def test_invalid_login_delay_does_not_block_health_endpoint(client):
+    c, _ = client
+    anon = TestClient(c.app)
+    started = Event()
+
+    def invalid_login():
+        started.set()
+        return anon.post("/api/login", json={"token": "invalid-token"})
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        login = pool.submit(invalid_login)
+        assert started.wait(timeout=1)
+        time.sleep(0.05)  # allow the login request to enter its delay
+        before = time.monotonic()
+        health = anon.get("/api/health")
+        elapsed = time.monotonic() - before
+        assert health.status_code == 200
+        assert elapsed < 0.3
+        assert login.result(timeout=2).status_code == 401
