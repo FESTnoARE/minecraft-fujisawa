@@ -22,6 +22,7 @@ from .manager import write_properties
 
 META = "regionmap.json"
 THUMB = "regionmap_preview.png"
+WORLD_SIZE_CACHE_TTL_SECONDS = 30
 MAX_IMPORT_BYTES = 20 * 1024**3
 MAX_IMPORT_FILES = 200000
 PROPERTY_KEYS = {"server-name", "gamemode", "force-gamemode", "difficulty", "allow-cheats", "max-players",
@@ -69,6 +70,7 @@ class WorldStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.backups = cfg.data / "backups"
         self.lock = threading.RLock()
+        self._size_cache = {}
         # Recover interrupted replacement transactions before serving world operations.
         for old in self.root.glob(".rollback-*"):
             target_name, _, _ = old.name[len(".rollback-"):].rpartition("-")
@@ -121,17 +123,39 @@ class WorldStore:
     def game(self, name):
         return P.merge(DEFAULT_GAME, self.meta(name).get("game") or {})
 
+    def _invalidate_size(self, *names):
+        for name in names:
+            if name:
+                self._size_cache.pop(name, None)
+
+    def _world_size(self, path):
+        now = time.monotonic()
+        cached = self._size_cache.get(path.name)
+        if cached and now - cached[0] < WORLD_SIZE_CACHE_TTL_SECONDS:
+            return cached[1]
+        size = _dir_size(path)
+        self._size_cache[path.name] = (now, size)
+        return size
+
     def list(self):
-        active = self.bds.active_world()
-        out = []
-        for p in sorted(self.root.iterdir()):
-            if p.name.startswith(".") or not (p / "level.dat").exists():
-                continue
-            m = self.meta(p.name)
-            out.append({"name": p.name, "active": p.name == active, "bytes": _dir_size(p),
-                        "modified": (p / "level.dat").stat().st_mtime, "bbox": (m.get("project") or {}).get("region", {}).get("bbox"),
-                        "generated": m.get("generated"), "thumbnail": (p / THUMB).exists()})
-        return out
+        # A single store lock gives listing a consistent view while mutations run.
+        # Size values are cached separately, so normal refreshes do not recursively
+        # walk every LevelDB file again.
+        with self.lock:
+            active = self.bds.active_world()
+            out = []
+            for p in sorted(self.root.iterdir()):
+                if p.name.startswith(".") or not (p / "level.dat").exists():
+                    continue
+                try:
+                    modified = (p / "level.dat").stat().st_mtime
+                except OSError:
+                    continue
+                m = self.meta(p.name)
+                out.append({"name": p.name, "active": p.name == active, "bytes": self._world_size(p),
+                            "modified": modified, "bbox": (m.get("project") or {}).get("region", {}).get("bbox"),
+                            "generated": m.get("generated"), "thumbnail": (p / THUMB).exists()})
+            return out
 
     # ---------------------------------------------------------------- game settings
     def set_game(self, name, game):
@@ -261,16 +285,17 @@ class WorldStore:
 
     # ---------------------------------------------------------------- activate
     def activate(self, name):
-        if not self.exists(name):
-            raise WorldError("ワールドがありません")
         with self.lock:
+            if not self.exists(name):
+                raise WorldError("ワールドがありません")
             was_running = self.bds.state in ("running", "starting")
             if was_running and self.bds.stop() != "stopped":
                 raise WorldError("サーバーが止まりませんでした")
             self.apply_properties(name)
             if was_running or self.cfg.autostart_server:
                 self.bds.start()
-        return {"ok": True}
+            self._invalidate_size(name)
+            return {"ok": True}
 
     # ---------------------------------------------------------------- export / backup
 
@@ -381,17 +406,18 @@ class WorldStore:
         return out
 
     def restore(self, world, file, as_name=None):
-        src = self.backups / world / file
-        if not src.exists() or src.parent.resolve() != (self.backups / world).resolve():
-            raise WorldError("バックアップがありません")
-        target = as_name or world
-        if target == self.bds.active_world() and self.bds.state in ("running", "starting"):
-            raise WorldError("サーバーで使用中のワールドには上書きで戻せません。別名で戻すか、先に切り替えてください")
-        if self.exists(target):
-            # Preserve the pre-restore snapshot, but let import_file perform an atomic
-            # staged replacement so a failed promotion never destroys the current world.
-            self.backup(target, "before-restore")
-        return self.import_file(src, target, overwrite=True)
+        with self.lock:
+            src = self.backups / world / file
+            if not src.exists() or src.parent.resolve() != (self.backups / world).resolve():
+                raise WorldError("バックアップがありません")
+            target = as_name or world
+            if target == self.bds.active_world() and self.bds.state in ("running", "starting"):
+                raise WorldError("サーバーで使用中のワールドには上書きで戻せません。別名で戻すか、先に切り替えてください")
+            if self.exists(target):
+                # Preserve the pre-restore snapshot, but let import_file perform an atomic
+                # staged replacement so a failed promotion never destroys the current world.
+                self.backup(target, "before-restore")
+            return self.import_file(src, target, overwrite=True)
 
     def _backup_loop(self):
         while not self._stop.wait(300):
@@ -420,6 +446,13 @@ class WorldStore:
         return name
 
     def import_file(self, zpath, name=None, overwrite=False):
+        """Serialize world import with other mutations; preserve the public API."""
+        with self.lock:
+            result = self._import_file_locked(zpath, name, overwrite)
+            self._invalidate_size(result)
+            return result
+
+    def _import_file_locked(self, zpath, name=None, overwrite=False):
         """Validate, stage, and atomically promote a .mcworld / zip."""
         zpath = Path(zpath)
         try:
@@ -514,44 +547,53 @@ class WorldStore:
 
     # ---------------------------------------------------------------- copy / rename / delete
     def copy(self, name, new):
-        if not self.exists(name):
-            raise WorldError("ワールドがありません")
-        if (self.root / new).exists():
-            raise WorldError("同じ名前のワールドがあります")
-        if name == self.bds.active_world() and self.bds.state == "running":
-            mc = self.export(name)
-            try:
-                return self.import_file(mc, new)
-            finally:
-                shutil.rmtree(mc.parent, ignore_errors=True)
-        shutil.copytree(self.path(name), self.path(new))
-        (self.path(new) / "levelname.txt").write_text(new, encoding="utf-8")
-        return new
+        with self.lock:
+            if not self.exists(name):
+                raise WorldError("ワールドがありません")
+            if self.path(new).exists():
+                raise WorldError("同じ名前のワールドがあります")
+            if name == self.bds.active_world() and self.bds.state == "running":
+                mc = self.export(name)
+                try:
+                    result = self.import_file(mc, new)
+                finally:
+                    shutil.rmtree(mc.parent, ignore_errors=True)
+            else:
+                shutil.copytree(self.path(name), self.path(new))
+                (self.path(new) / "levelname.txt").write_text(new, encoding="utf-8")
+                result = new
+            self._invalidate_size(name, new)
+            return result
 
     def rename(self, name, new):
-        if name == self.bds.active_world():
-            raise WorldError("サーバーで使用中のワールドは名前を変えられません")
-        if (self.root / new).exists():
-            raise WorldError("同じ名前のワールドがあります")
-        os.replace(self.path(name), self.path(new))
-        (self.path(new) / "levelname.txt").write_text(new, encoding="utf-8")
-        if (self.backups / name).exists() and not (self.backups / new).exists():
-            os.replace(self.backups / name, self.backups / new)
-        return new
+        with self.lock:
+            if not self.exists(name):
+                raise WorldError("ワールドがありません")
+            if name == self.bds.active_world():
+                raise WorldError("サーバーで使用中のワールドは名前を変えられません")
+            if self.path(new).exists():
+                raise WorldError("同じ名前のワールドがあります")
+            os.replace(self.path(name), self.path(new))
+            (self.path(new) / "levelname.txt").write_text(new, encoding="utf-8")
+            if (self.backups / name).exists() and not (self.backups / new).exists():
+                os.replace(self.backups / name, self.backups / new)
+            self._invalidate_size(name, new)
+            return new
 
     def delete(self, name, confirm, backup=True):
         if confirm != name:
             raise WorldError("確認のためワールド名を正しく入力してください")
-        with self.lock:  # a second delete of the same world (double click) waits, then finds nothing
+        with self.lock:  # serialize validation, backup and directory promotion as one operation
             if name == self.bds.active_world():
                 raise WorldError("サーバーで使用中のワールドは削除できません。先に別のワールドに切り替えてください")
             if not self.exists(name):
                 raise WorldError("ワールドがありません(すでに削除されています)")
             b = self.backup(name, "before-delete") if backup else None
             trash = self.root / f"{TRASH}{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{threading.get_ident()}"
-            os.replace(self.path(name), trash)  # the name is free at once; removing the files takes a while
-        shutil.rmtree(trash, ignore_errors=True)
-        return {"ok": True, "backup": b.name if b else None}
+            os.replace(self.path(name), trash)
+            self._invalidate_size(name)
+            shutil.rmtree(trash, ignore_errors=True)
+            return {"ok": True, "backup": b.name if b else None}
 
     # ---------------------------------------------------------------- generation hooks
     def job_hooks(self):
@@ -561,27 +603,38 @@ class WorldStore:
             return self.path(name)
 
         def before_commit(name):
-            state[name] = False
-            if self.exists(name):
-                self.backup(name, "before-generate")
-            self.bds.held.add(name)  # the start button or a crash restart must not open it mid-write
-            if name == self.bds.active_world() and self.bds.state in ("running", "starting"):
-                state[name] = True
-                if self.bds.stop() != "stopped":
-                    self.bds.stop(force=True)
-            other = self.bds.other_instance_running()
-            if other:  # it may have this world open: the database could not be replaced
-                self.bds.held.discard(name)
-                state.pop(name, None)
-                raise WorldError(f"別の bedrock_server(PID {other})がこのサーバーのフォルダで動いています。"
-                                 "前に起動したアプリが終わっていない可能性があります。止めてから再開してください")
+            # Reserve the store for the complete generation write transaction.
+            self.lock.acquire()
+            try:
+                state[name] = False
+                if self.exists(name):
+                    self.backup(name, "before-generate")
+                self.bds.held.add(name)
+                if name == self.bds.active_world() and self.bds.state in ("running", "starting"):
+                    state[name] = True
+                    if self.bds.stop() != "stopped":
+                        self.bds.stop(force=True)
+                other = self.bds.other_instance_running()
+                if other:
+                    self.bds.held.discard(name)
+                    state.pop(name, None)
+                    raise WorldError(f"別の bedrock_server(PID {other})がこのサーバーのフォルダで動いています。"
+                                     "前に起動したアプリが終わっていない可能性があります。止めてから再開してください")
+            except BaseException:
+                self.lock.release()
+                raise
 
         def after_commit(name):
-            self.bds.held.discard(name)
-            if state.pop(name, False):
-                self.bds.start()
+            try:
+                self.bds.held.discard(name)
+                self._invalidate_size(name)
+                if state.pop(name, False):
+                    self.bds.start()
+            finally:
+                self.lock.release()
 
         def on_generated(name, project, result):
+            self._invalidate_size(name)
             m = self.meta(name)
             d = project.to_dict()
             m["project"] = d

@@ -330,3 +330,66 @@ def test_import_slot_is_exclusive(store):
         assert not ws.import_slots.acquire(blocking=False)
     finally:
         ws.import_slots.release()
+
+
+
+def test_world_list_caches_recursive_size_and_mutations_invalidate(store, monkeypatch):
+    import regionmap.bds.worlds as worlds_module
+
+    ws, _, _ = store
+    calls = []
+    real_size = worlds_module._dir_size
+
+    def counted(path):
+        calls.append(Path(path).name)
+        return real_size(path)
+
+    monkeypatch.setattr(worlds_module, "_dir_size", counted)
+    first = {item["name"]: item["bytes"] for item in ws.list()}
+    assert set(first) == {"Main", "Other"}
+    assert len(calls) == 2
+
+    second = {item["name"]: item["bytes"] for item in ws.list()}
+    assert second == first
+    assert len(calls) == 2  # no second recursive walk within the TTL
+
+    ws.copy("Other", "Clone")
+    third = {item["name"]: item["bytes"] for item in ws.list()}
+    assert "Clone" in third
+    assert calls.count("Other") == 2  # source invalidated by copy
+    assert calls.count("Clone") == 1  # destination measured once
+
+
+def test_world_list_and_mutations_share_store_lock(store, monkeypatch):
+    import threading
+    import regionmap.bds.worlds as worlds_module
+
+    ws, _, _ = store
+    entered = threading.Event()
+    release = threading.Event()
+    copied = threading.Event()
+    real_size = worlds_module._dir_size
+
+    def blocked(path):
+        entered.set()
+        assert release.wait(timeout=2)
+        return real_size(path)
+
+    monkeypatch.setattr(worlds_module, "_dir_size", blocked)
+    listing = threading.Thread(target=ws.list)
+    listing.start()
+    assert entered.wait(timeout=1)
+
+    def copy_world():
+        ws.copy("Other", "Concurrent")
+        copied.set()
+
+    copier = threading.Thread(target=copy_world)
+    copier.start()
+    assert not copied.wait(timeout=0.1)  # mutation waits for the consistent list snapshot
+    release.set()
+    listing.join(timeout=2)
+    copier.join(timeout=2)
+    assert not listing.is_alive() and not copier.is_alive()
+    assert copied.is_set()
+    assert ws.exists("Concurrent")
