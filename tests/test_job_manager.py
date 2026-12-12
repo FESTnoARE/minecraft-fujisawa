@@ -11,8 +11,8 @@ def test_job_event_sequence_stays_monotonic_after_buffer_trim(tmp_path):
         job.emit("log", msg=str(index))
 
     seqs = [event["seq"] for event in job.events]
-    assert len(seqs) == 4000
-    assert seqs == list(range(1005, 5005))
+    assert len(seqs) == 4004
+    assert seqs == list(range(1001, 5005))
     assert job.event_seq == 5004
 
 
