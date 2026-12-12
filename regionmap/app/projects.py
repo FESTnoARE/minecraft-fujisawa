@@ -67,7 +67,7 @@ class ProjectService:
     def save_project(self, project_id, project, ui=None):
         path = self._path(project_id)
         data = project.to_dict()
-        data["ui"] = ui or {}
+        data["ui"] = ui
         temporary = path.with_name(path.name + ".tmp")
         temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         temporary.replace(path)
