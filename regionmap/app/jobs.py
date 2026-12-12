@@ -140,6 +140,7 @@ class JobManager:
             j.status = "cancelled"
             j.save()
             j.emit("status", status="cancelled")
+            self._prune_terminal_jobs()
         return j
 
     def delete(self, jid):

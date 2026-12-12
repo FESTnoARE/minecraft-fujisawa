@@ -42,3 +42,19 @@ def test_job_retention_bounds_terminal_history_and_preserves_active(tmp_path, mo
     assert set(manager.jobs) == {"middle", "new", "active"}
     assert not (manager.root / "old").exists()
     assert (manager.root / "active" / "job.json").exists()
+
+
+def test_queued_cancellation_triggers_retention(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs_module, "JOB_RETENTION_SECONDS", 10)
+    monkeypatch.setattr(jobs_module, "JOB_MAX_TERMINAL", 10)
+    manager = JobManager(type("Config", (), {"data": Path(tmp_path)})())
+    job = Job("expired", "preview", {"name": "expired"}, dir=manager.root / "expired")
+    job.status = "queued"
+    job.created = 1
+    job.save()
+    manager.jobs[job.id] = job
+
+    manager.cancel(job.id)
+
+    assert job.id not in manager.jobs
+    assert not job.dir.exists()
