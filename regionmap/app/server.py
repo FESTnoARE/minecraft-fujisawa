@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 from fastapi.staticfiles import StaticFiles
 
