@@ -26,7 +26,7 @@ _ALLOWED_FIELDS = {
 def update_config(cfg, body):
     """Apply a dashboard update, persist it, and report required restarts."""
     url = str(body.get("map_url", cfg.map_url) or "").strip()
-    if url and (len(url) > 300 or not re.match(r"^https?://[^\\s<>\\"']+$", url)):
+    if url and (len(url) > 300 or not re.match(r"""^https?://[^\\s<>"']+$""", url)):
         raise ConfigurationError("地図の URL は http:// か https:// で始まる形にしてください")
 
     port = int(body.get("map_port", cfg.map_port))
