@@ -21,4 +21,6 @@ jobs:
       - name: Install dependencies
         run: uv sync --group dev
       - name: Run tests
+        env:
+          PYTHONPATH: .
         run: uv run pytest -q
