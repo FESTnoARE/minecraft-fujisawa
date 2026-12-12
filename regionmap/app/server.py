@@ -14,7 +14,7 @@ from .configuration import ConfigurationError, update_config
 from .jobs import JobManager
 
 STATIC = Path(__file__).resolve().parent / "static"
-NAME_RE = re.compile(r"^[A-Za-z0-9぀-ヿ一-鿿_\\- ]{1,48}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9぀-ヿ一-鿿_\- ]{1,48}$")
 
 
 def safe_name(name):
