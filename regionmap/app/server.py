@@ -10,10 +10,11 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import AppConfig
+from .configuration import ConfigurationError, update_config
 from .jobs import JobManager
 
 STATIC = Path(__file__).resolve().parent / "static"
-NAME_RE = re.compile(r"^[A-Za-z0-9぀-ヿ一-鿿_\- ]{1,48}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9぀-ヿ一-鿿_\\- ]{1,48}$")
 
 
 def safe_name(name):
@@ -90,24 +91,10 @@ def create_app(cfg: AppConfig = None, bds=None, worlds=None):
     @app.put("/api/config", dependencies=[A])
     async def put_config(request: Request):
         body = await request.json()
-        allowed = {"tile_url": str, "workers": int, "budget_bytes": float, "max_seconds": float,
-                   "backup_keep": int, "backup_interval_h": float, "autostart_server": bool, "host": str,
-                   "language": str, "map_on": bool, "map_port": int, "map_url": str}
-        url = str(body.get("map_url", cfg.map_url) or "").strip()
-        if url and (len(url) > 300 or not re.match(r"^https?://[^\s<>\"']+$", url)):
-            raise HTTPException(400, "地図の URL は http:// か https:// で始まる形にしてください")
-        port = int(body.get("map_port", cfg.map_port))
-        if not (1024 <= port <= 65535) or port == cfg.port:
-            raise HTTPException(400, "地図のポートは 1024〜65535 で、画面のポートと違う番号にしてください")
-        restart = any(k in body and typ(body[k]) != getattr(cfg, k) for k, typ in
-                      (("host", str), ("map_on", bool), ("map_port", int)))
-        game_text = "map_url" in body and url != cfg.map_url
-        for k, typ in allowed.items():
-            if k in body:
-                setattr(cfg, k, typ(body[k]) if k != "map_url" else url)
-        cfg.workers = max(1, min(16, cfg.workers))
-        cfg.save()
-        return {"ok": True, "restart_needed": restart, "server_restart_needed": game_text}
+        try:
+            return update_config(cfg, body)
+        except ConfigurationError as ex:
+            raise HTTPException(400, str(ex))
 
     @app.post("/api/map/passphrase", dependencies=[A])
     def new_map_passphrase():
