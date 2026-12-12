@@ -18,6 +18,10 @@ RE_SPAWN = re.compile(r"Player Spawned: (.+?) xuid: ?(\d*)")
 RE_VER = re.compile(r"Version:? ([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)")
 
 
+LOG_RETENTION_DAYS = 14
+LOG_MAX_BYTES = 256 * 1024 * 1024
+
+
 def read_properties(path):
     props = {}
     for line in Path(path).read_text(encoding="utf-8").splitlines():
@@ -104,6 +108,9 @@ class BDSManager:
         self.positions = {}  # player name -> {"x", "y", "z", "d", "r", "t"} (map script, mappack.py)
         self.log_dir = cfg.data / "logs"
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        self._log_file_lock = threading.RLock()
+        self._last_log_prune_day = None
+        self._prune_logs()
 
     # ---------------------------------------------------------------- info
     @property
@@ -121,9 +128,14 @@ class BDSManager:
         return self.properties().get("level-name")
 
     def status(self):
-        return {"state": self.state, "installed": self.installed, "world": self.active_world(),
-                "players": sorted(self.players), "version": self.version or self._version_from_notes(),
-                "pid": self.proc.pid if self.proc and self.proc.poll() is None else None}
+        with self.lock:
+            state = self.state
+            players = sorted(self.players)
+            version = self.version
+            proc = self.proc
+            pid = proc.pid if proc and proc.poll() is None else None
+        return {"state": state, "installed": self.installed, "world": self.active_world(),
+                "players": players, "version": version or self._version_from_notes(), "pid": pid}
 
     def _version_from_notes(self):
         p = self.dir / "release-notes.txt"
@@ -152,6 +164,51 @@ class BDSManager:
         return None
 
     # ---------------------------------------------------------------- logs
+    def _prune_logs(self, now=None):
+        """Remove expired or over-budget historical logs, preserving today's active file."""
+        now = time.time() if now is None else now
+        today = time.strftime("%Y%m%d", time.localtime(now))
+        cutoff = now - max(0, LOG_RETENTION_DAYS) * 86400
+        current = f"bds-{today}.log"
+        try:
+            files = sorted(
+                (p for p in self.log_dir.glob("bds-????????.log") if p.is_file()),
+                key=lambda p: (p.stat().st_mtime, p.name),
+            )
+            sizes = {}
+            total = 0
+            for path in files:
+                try:
+                    size = path.stat().st_size
+                    sizes[path] = size
+                    total += size
+                except OSError:
+                    continue
+            for path in files:
+                if path.name == current:
+                    continue
+                try:
+                    expired = path.stat().st_mtime < cutoff
+                    if expired or total > LOG_MAX_BYTES:
+                        path.unlink(missing_ok=True)
+                        total -= sizes.get(path, 0)
+                except OSError:
+                    continue
+        except OSError:
+            pass
+
+    def _write_log_line(self, line):
+        with self._log_file_lock:
+            day = time.strftime("%Y%m%d")
+            try:
+                with open(self.log_dir / f"bds-{day}.log", "a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+                if day != self._last_log_prune_day:
+                    self._prune_logs()
+                    self._last_log_prune_day = day
+            except OSError:
+                pass
+
     def _add_line(self, line):
         m = RE_POS.search(line)
         if m:  # player positions from the map script (mappack.py): kept, not logged
@@ -160,37 +217,43 @@ class BDSManager:
         with self.lock:
             self.seq += 1
             self.lines.append((self.seq, time.time(), line))
-        try:
-            with open(self.log_dir / time.strftime("bds-%Y%m%d.log"), "a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
-        except OSError:
-            pass
+        self._write_log_line(line)
         self._parse(line)
 
     def _parse(self, line):
-        if "Server started." in line:
-            self.state = "running"
-            for cb in self.on_started:
-                threading.Thread(target=self._safe, args=(cb,), daemon=True).start()
-        m = RE_VER.search(line)
-        if m and "Version" in line and self.version is None:
-            self.version = m.group(1)
-        if self.players:
-            self.last_activity = time.time()
-        m = RE_CONN.search(line)
-        if m:
-            self.players[m.group(1)] = {"xuid": m.group(2), "since": time.time()}
-            self.last_activity = time.time()
-        m = RE_DISC.search(line)
-        if m:
-            self.players.pop(m.group(1), None)
-            self.last_activity = time.time()
-        m = RE_SPAWN.search(line)
-        if m:
-            name = m.group(1).strip()
-            self.players.setdefault(name, {"xuid": m.group(2), "since": time.time()})
-            for cb in self.on_spawn:
-                threading.Thread(target=self._safe, args=(cb, name, m.group(2)), daemon=True).start()
+        started_callbacks = []
+        spawn_callbacks = []
+        spawn = None
+        now = time.time()
+        with self.lock:
+            if "Server started." in line:
+                self.state = "running"
+                started_callbacks = list(self.on_started)
+            m = RE_VER.search(line)
+            if m and "Version" in line and self.version is None:
+                self.version = m.group(1)
+            if self.players:
+                self.last_activity = now
+            m = RE_CONN.search(line)
+            if m:
+                self.players[m.group(1)] = {"xuid": m.group(2), "since": now}
+                self.last_activity = now
+            m = RE_DISC.search(line)
+            if m:
+                self.players.pop(m.group(1), None)
+                self.last_activity = now
+            m = RE_SPAWN.search(line)
+            if m:
+                name = m.group(1).strip()
+                self.players.setdefault(name, {"xuid": m.group(2), "since": now})
+                spawn_callbacks = list(self.on_spawn)
+                spawn = (name, m.group(2))
+        # Callbacks may call manager methods, so invoke them outside the state lock.
+        for cb in started_callbacks:
+            threading.Thread(target=self._safe, args=(cb,), daemon=True).start()
+        if spawn is not None:
+            for cb in spawn_callbacks:
+                threading.Thread(target=self._safe, args=(cb, *spawn), daemon=True).start()
 
     def _positions(self, payload):
         try:
@@ -206,7 +269,8 @@ class BDSManager:
                                          "r": float(r.get("r", 0.0)), "t": now}
             except (KeyError, TypeError, ValueError):
                 continue
-        self.positions = pos
+        with self.lock:
+            self.positions = pos
 
     @staticmethod
     def _safe(cb, *a):
@@ -256,13 +320,15 @@ class BDSManager:
             self._add_line(line.rstrip("\r\n"))
         code = proc.wait()
         self._add_line(f"[regionmap] Bedrock server exited (code {code})")
-        if proc is not self.proc:
+        with self.lock:
+            if proc is not self.proc:
+                return
+            self.players.clear()
+            self.positions = {}
+            stopping = self._stopping or self.shutting_down
+            self.state = "stopped" if stopping else "crashed"
+        if stopping:
             return
-        self.players.clear()
-        if self._stopping or self.shutting_down:
-            self.state = "stopped"
-            return
-        self.state = "crashed"
         now = time.time()
         self._crashes = [t for t in self._crashes if now - t < 600] + [now]
         if len(self._crashes) <= 3:
@@ -307,7 +373,8 @@ class BDSManager:
             p.kill()
             p.wait(10)
             self._add_line("[regionmap] Bedrock server was killed")
-        self.state = "stopped"
+        with self.lock:
+            self.state = "stopped"
         return "stopped"
 
     def restart(self):
@@ -320,16 +387,19 @@ class BDSManager:
     def wait_running(self, timeout=60):
         end = time.time() + timeout
         while time.time() < end:
-            if self.state == "running":
+            with self.lock:
+                state = self.state
+            if state == "running":
                 return True
-            if self.state in ("stopped", "crashed"):
+            if state in ("stopped", "crashed"):
                 return False
             time.sleep(0.2)
         return False
 
     def query(self, cmd, pattern, timeout=10):
         """Send a command and wait for an output line matching `pattern` (regex)."""
-        start = self.seq
+        with self.lock:
+            start = self.seq
         self.command(cmd)
         end = time.time() + timeout
         rx = re.compile(pattern)
