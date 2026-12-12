@@ -438,7 +438,7 @@ class WorldStore:
             names = []
             seen = set()
             for i in infos:
-                n = i.filename.replace("\\\\", "/")
+                n = i.filename.replace("\\", "/")
                 normalized = n.rstrip("/")
                 if (not n or n.startswith("/") or re.match(r"^[A-Za-z]:", n)
                         or any(part in ("", ".", "..") for part in n.rstrip("/").split("/"))):
