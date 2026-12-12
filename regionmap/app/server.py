@@ -1,44 +1,33 @@
 """FastAPI application: REST + SSE for the dashboard."""
 
-import re
 import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-
 from fastapi.staticfiles import StaticFiles
 
+from .app_services import build_app_services
 from .config import AppConfig
 from .configuration import ConfigurationError, update_config
-from .jobs import JobManager
-from .session import SessionError, SessionService
 from .system_info import get_system_info
+from .validation import safe_name
 
 STATIC = Path(__file__).resolve().parent / "static"
-NAME_RE = re.compile(r"^[A-Za-z0-9぀-ヿ一-鿿_\- ]{1,48}$")
-
-
-def safe_name(name):
-    name = (name or "").strip()
-    if not NAME_RE.match(name) or name in (".", ".."):
-        raise HTTPException(400, "名前に使えるのは英数字・かな・漢字・空白・_-(48文字まで)です")
-    return name
 
 
 def create_app(cfg: AppConfig = None, bds=None, worlds=None):
     cfg = cfg or AppConfig.load()
     if not cfg.token_hash:
         cfg.new_token()
-    sessions = SessionService(cfg)
+    services = build_app_services(cfg, bds, worlds)
+    sessions, jobs = services.sessions, services.jobs
     app = FastAPI(title="RegionMap", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.cfg = cfg
-    hooks = {}
-    if worlds is not None:
-        hooks.update(worlds.job_hooks())
-    jobs = JobManager(cfg, hooks)
+    app.state.services = services
     app.state.jobs, app.state.bds, app.state.worlds = jobs, bds, worlds
     app.state.shutdown = None  # set by __main__: stops the app (and BDS, saving the world)
+
     # ------------------------------------------------------------ auth
     def authed(request: Request):
         try:
@@ -49,8 +38,12 @@ def create_app(cfg: AppConfig = None, bds=None, worlds=None):
                 origin=request.headers.get("origin"),
                 host=request.headers.get("host"),
             )
-        except SessionError as ex:
-            raise HTTPException(ex.status_code, str(ex))
+        except Exception as ex:
+            from .session import SessionError
+
+            if isinstance(ex, SessionError):
+                raise HTTPException(ex.status_code, str(ex))
+            raise
 
     A = Depends(authed)
 
