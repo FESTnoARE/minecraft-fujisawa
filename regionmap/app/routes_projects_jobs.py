@@ -6,7 +6,7 @@ import json
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from ..region import Region
+from .job_submission import JobSubmissionError, prepare_job
 from .projects import ProjectNotFoundError, ProjectService, build_project
 
 
@@ -43,47 +43,18 @@ def register(app, A, cfg, jobs, worlds, safe_name):
     @app.post("/api/jobs", dependencies=[A])
     async def create_job(request: Request):
         body = await request.json()
-        kind = body.get("kind", "preview")
-        world = safe_name(body["world"]) if kind == "generate" else None
-        project = await asyncio.to_thread(build_project, body, cfg)
-        wstore = app.state.worlds
-        if world and wstore is not None and wstore.exists(world):
-            old = (wstore.meta(world).get("project") or {}).get("region")
-            if old:
-                try:
-                    old_region = Region.from_dict(old)
-                except ValueError:  # made in a mode that no longer exists (object mode)
-                    old_region = None
-                same = old_region is not None and old_region.coord_key() == project.region.coord_key()
-                if body.get("area_bbox"):
-                    if old_region is None:
-                        raise HTTPException(409, f"「{world}」は今は作れない方式で作られています。範囲全体を作り直してください")
-                    project.region = old_region  # partial regeneration must use the world's own coordinate system
-                elif not same and not body.get("replace_region"):
-                    raise HTTPException(409, f"「{world}」は別の範囲・縮尺で作られています。新しいワールド名にするか、"
-                                             "そのワールドのプロジェクトを読み込んでから作り直してください")
-        area = body.get("area")
-        if area is not None:
-            area = [int(v) for v in area][:4]
-        elif body.get("area_bbox"):  # part of the region given in lat/lon (partial regeneration)
-            import numpy as np
-            south, west, north, east = [float(v) for v in body["area_bbox"]]
-            xs, zs = project.region.to_block(
-                np.array([south, south, north, north]),
-                np.array([west, east, west, east]),
-            )
-            area = [
-                int(np.floor(xs.min())), int(np.floor(zs.min())),
-                int(np.ceil(xs.max())), int(np.ceil(zs.max())),
-            ]
-            area = [
-                max(area[0], project.region.X0), max(area[1], project.region.Z0),
-                min(area[2], project.region.X1), min(area[3], project.region.Z1),
-            ]
-            if area[2] <= area[0] or area[3] <= area[1]:
-                raise HTTPException(400, "作り直す範囲が生成範囲の外です")
         try:
-            job = jobs.submit(kind, project.to_dict(), area=area, world=world)
+            submission = await asyncio.to_thread(
+                prepare_job, body, cfg, app.state.worlds, safe_name
+            )
+        except JobSubmissionError as ex:
+            raise HTTPException(ex.status_code, str(ex))
+
+        try:
+            job = jobs.submit(
+                submission["kind"], submission["project"],
+                area=submission["area"], world=submission["world"],
+            )
         except ValueError as ex:
             raise HTTPException(400, str(ex))
         return job.summary()
