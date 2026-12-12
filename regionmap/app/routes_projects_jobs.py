@@ -134,7 +134,7 @@ def register(app, A, cfg, jobs, worlds, safe_name):
 
         async def gen():
             last = after
-            yield f"event: summary\\ndata: {json.dumps(job.summary(), ensure_ascii=False)}\\n\\n"
+            yield f"event: summary\ndata: {json.dumps(job.summary(), ensure_ascii=False)}\n\n"
             while True:
                 if await request.is_disconnected():
                     return
@@ -142,9 +142,9 @@ def register(app, A, cfg, jobs, worlds, safe_name):
                     new = [event for event in job.events if event["seq"] > last]
                 for event in new:
                     last = event["seq"]
-                    yield f"event: {event['type']}\\ndata: {json.dumps(event, ensure_ascii=False)}\\n\\n"
+                    yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
                 if job.status in ("done", "failed", "cancelled", "interrupted") and not new:
-                    yield f"event: end\\ndata: {json.dumps(job.summary(), ensure_ascii=False)}\\n\\n"
+                    yield f"event: end\ndata: {json.dumps(job.summary(), ensure_ascii=False)}\n\n"
                     return
                 await asyncio.sleep(0.5)
 
