@@ -16,9 +16,9 @@
 |---|---|---:|
 | P1 | Data integrity / server stability | 2 |
 | P1 | Memory / long-running stability | 2 |
-| P2 | Async responsiveness / UX | 2 |
-| P2 | I/O / storage / concurrency | 4 |
-| P3 | Maintainability / validation / test coverage | 4 |
+| P2 | Async responsiveness / UX | 1 |
+| P2 | I/O / storage / concurrency | 6 |
+| P3 | Maintainability / validation / test coverage | 5 |
 
 P1は先に修正・回帰テストを行う。P2は関連するP1修正後、領域単位で順次対応する。P3は大規模な挙動変更を避け、小さな変更に分割する。
 
