@@ -13,6 +13,7 @@ from .config import AppConfig
 from .configuration import ConfigurationError, update_config
 from .jobs import JobManager
 from .session import SessionError, SessionService
+from .system_info import get_system_info
 
 STATIC = Path(__file__).resolve().parent / "static"
 NAME_RE = re.compile(r"^[A-Za-z0-9぀-ヿ一-鿿_\- ]{1,48}$")
@@ -107,39 +108,7 @@ def create_app(cfg: AppConfig = None, bds=None, worlds=None):
     @app.get("/api/system", dependencies=[A])
     def system():
         """OS, LAN addresses and firewall instructions for the setup screen."""
-        import ipaddress
-        import platform
-        import socket
-        ips = set()
-        try:
-            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                ips.add(info[4][0])
-        except OSError:
-            pass
-        try:  # the address used for outgoing traffic (no packet is sent for UDP connect)
-            s_ = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s_.connect(("192.0.2.1", 9))
-            ips.add(s_.getsockname()[0])
-            s_.close()
-        except OSError:
-            pass
-        lan = sorted(ip for ip in ips if ipaddress.ip_address(ip).is_private and not ip.startswith("127."))
-        nets = sorted({str(ipaddress.ip_network(ip + "/24", strict=False)) for ip in lan}) or ["192.168.0.0/24"]
-        osname = platform.system()
-        if osname == "Windows":
-            fw = ["初回起動時の「Windows セキュリティの重要な警告」で、プライベート ネットワークだけを許可してください。",
-                  "許可し忘れた場合: 管理者の PowerShell で次を実行:",
-                  "New-NetFirewallRule -DisplayName RegionMap-BDS-TCP -Direction Inbound -Protocol TCP -LocalPort 19132 -Profile Private -Action Allow",
-                  "New-NetFirewallRule -DisplayName RegionMap-BDS-UDP -Direction Inbound -Protocol UDP -LocalPort 7551,19140-19149 -Profile Private -Action Allow",
-                  f"New-NetFirewallRule -DisplayName RegionMap-Web -Direction Inbound -Protocol TCP -LocalPort {cfg.port} -Profile Private -Action Allow"]
-        else:
-            n = nets[0]
-            fw = [f"sudo ufw allow from {n} to any port 19132 proto tcp",
-                  f"sudo ufw allow from {n} to any port 7551 proto udp",
-                  f"sudo ufw allow from {n} to any port 19140:19149 proto udp",
-                  f"sudo ufw allow from {n} to any port {cfg.port} proto tcp",
-                  "sudo ufw enable"]
-        return {"os": osname, "lan_ips": lan, "networks": nets, "port": cfg.port, "firewall": fw}
+        return get_system_info(cfg)
 
     # ------------------------------------------------------------ feature routes
     from .routes_map import register as register_map_routes
