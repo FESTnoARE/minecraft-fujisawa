@@ -260,46 +260,54 @@ class WorldStore:
         return {"ok": True}
 
     # ---------------------------------------------------------------- export / backup
+
     def _snapshot_files(self, name):
-        """Yield (relative path, absolute path, length or None) of a consistent snapshot."""
+        """Return snapshot files and guarantee save resume after every acquired hold."""
         p = self.path(name)
         active_running = name == self.bds.active_world() and self.bds.state == "running"
-        lengths = None
-        if active_running:
-            # wait for "save hold" to finish before asking for the file list (asking too early
-            # makes BDS log "A previous save has not been completed")
-            self.bds.query("save hold", r"Data saved|Saving|already", timeout=30)
-            time.sleep(0.5)
-            line = None
-            for _ in range(30):
-                # the file list line looks like "World/db/000012.ldb:2011299, World/level.dat:3046, ..."
-                line = self.bds.query("save query", r"\S+/(db/\S+|level\.dat):\d+", timeout=2)
+        held = False
+        try:
+            lengths = None
+            if active_running:
+                # Do not query the file list until save hold has completed.
+                self.bds.query("save hold", r"Data saved|Saving|already", timeout=30)
+                held = True
+                time.sleep(0.5)
+                line = None
+                for _ in range(30):
+                    line = self.bds.query(
+                        "save query", r"\\S+/(db/\\S+|level\\.dat):\\d+", timeout=2
+                    )
+                    if line:
+                        break
+                lengths = {}
                 if line:
-                    break
-            lengths = {}
-            if line:
-                for item in line.split(","):
-                    item = item.strip()
-                    if ":" in item:
+                    for item in line.split(","):
+                        item = item.strip()
+                        if ":" not in item:
+                            continue
                         path, ln = item.rsplit(":", 1)
                         rel = path.split("/", 1)[1] if "/" in path else path
                         try:
                             lengths[rel] = int(ln)
                         except ValueError:
                             pass
-        try:
+
             files = []
             for root, _, fs in os.walk(p):
-                for f in fs:
-                    ap = Path(root) / f
+                for filename in fs:
+                    ap = Path(root) / filename
                     rel = ap.relative_to(p).as_posix()
-                    if rel.startswith(MAP_DIR + "/"):  # the web map: rebuilt by generating, often large
+                    if rel.startswith(MAP_DIR + "/"):
                         continue
                     files.append((rel, ap, lengths.get(rel) if lengths else None))
-            return files, active_running
-        except Exception:
-            if active_running:
-                self.bds.command("save resume")
+            return files, held
+        except BaseException:
+            if held:
+                try:
+                    self.bds.command("save resume")
+                except Exception as resume_error:
+                    print(f"save resume failed after snapshot error: {resume_error}", flush=True)
             raise
 
     def export(self, name, dest=None):

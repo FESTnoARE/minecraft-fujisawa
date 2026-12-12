@@ -7,6 +7,7 @@
 
 import io
 import math
+from collections import OrderedDict
 import os
 import threading
 import time
@@ -22,8 +23,39 @@ from PIL import Image
 CACHE = Path(os.environ.get("REGIONMAP_DATA", Path(__file__).resolve().parents[2] / "data")) / "dem"
 UA = {"User-Agent": "RegionMap/0.1 (+local Minecraft map generator)"}
 
-_tiles = {}
+# Decoded tiles are process-wide, but bounded by both count and resident bytes.
+DEM_CACHE_MAX_BYTES = max(0, int(os.environ.get("REGIONMAP_DEM_CACHE_MB", "128"))) * 1024 * 1024
+DEM_CACHE_MAX_TILES = max(1, int(os.environ.get("REGIONMAP_DEM_CACHE_TILES", "512")))
+_tiles = OrderedDict()
+_cache_bytes = 0
 _lock = threading.Lock()
+
+
+def _cache_get(key):
+    with _lock:
+        if key not in _tiles:
+            return None, False
+        value = _tiles.pop(key)
+        _tiles[key] = value
+        return value, True
+
+
+def _cache_put(key, value):
+    global _cache_bytes
+    size = int(value.nbytes) if isinstance(value, np.ndarray) else 0
+    with _lock:
+        if key in _tiles:
+            old = _tiles.pop(key)
+            _cache_bytes -= int(old.nbytes) if isinstance(old, np.ndarray) else 0
+        if size > DEM_CACHE_MAX_BYTES or DEM_CACHE_MAX_BYTES <= 0:
+            return
+        _tiles[key] = value
+        _cache_bytes += size
+        while _tiles and (
+            len(_tiles) > DEM_CACHE_MAX_TILES or _cache_bytes > DEM_CACHE_MAX_BYTES
+        ):
+            _, old = _tiles.popitem(last=False)
+            _cache_bytes -= int(old.nbytes) if isinstance(old, np.ndarray) else 0
 
 
 def _decode_gsi(png):
@@ -47,9 +79,9 @@ class TileSet:
 
     def tile(self, x, y):
         key = (self.name, x, y)
-        with _lock:
-            if key in _tiles:
-                return _tiles[key]
+        cached, found = _cache_get(key)
+        if found:
+            return cached
         path = CACHE / self.name / str(self.zoom) / str(x) / f"{y}.png"
         if path.exists():
             data = path.read_bytes()
@@ -69,8 +101,7 @@ class TileSet:
             atomic_write(path, data)  # empty file = tile does not exist
             time.sleep(0.03)
         t = self.decode(data) if data else None
-        with _lock:
-            _tiles[key] = t
+        _cache_put(key, t)
         return t
 
     def sample(self, lat, lon):

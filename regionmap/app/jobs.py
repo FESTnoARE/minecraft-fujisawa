@@ -11,6 +11,8 @@ from pathlib import Path
 from .generation import execute_generation
 
 STATES = ("queued", "running", "done", "failed", "cancelled", "interrupted")
+JOB_RETENTION_SECONDS = 90 * 24 * 60 * 60
+JOB_MAX_TERMINAL = 200
 
 
 class Job:
@@ -29,14 +31,16 @@ class Job:
         self.created = time.time()
         self.started = None
         self.finished = None
-        self.events = []  # list of dicts
+        self.events = []  # bounded replay buffer
+        self.event_seq = -1  # monotonic for the lifetime of this process
         self.cancel = threading.Event()
         self.lock = threading.Lock()
 
     def emit(self, typ, **data):
         with self.lock:
-            self.events.append({"seq": len(self.events), "type": typ, "t": time.time(), **data})
-            if len(self.events) > 5000:  # keep memory bounded; clients resync from summary
+            self.event_seq += 1
+            self.events.append({"seq": self.event_seq, "type": typ, "t": time.time(), **data})
+            if len(self.events) > 5000:
                 self.events = self.events[-4000:]
 
     def summary(self):
@@ -63,6 +67,7 @@ class JobManager:
         self.q = queue.Queue()
         self.hooks = hooks or {}  # world_path(name) -> Path, before_commit(name), after_commit(name)
         self._load()
+        self._prune_terminal_jobs()
         self.thread = threading.Thread(target=self._loop, daemon=True, name="jobs")
         self.thread.start()
 
@@ -79,6 +84,31 @@ class JobManager:
                 j.status = "interrupted"  # the app stopped while it was running; can be resumed
                 j.save()
             self.jobs[j.id] = j
+
+
+    def _prune_terminal_jobs(self, now=None):
+        """Bound persisted and in-memory history without touching queued/running work."""
+        import shutil
+
+        now = time.time() if now is None else now
+        terminal = [
+            job for job in self.jobs.values()
+            if job.status not in ("queued", "running")
+        ]
+        terminal.sort(key=lambda job: (job.finished or job.created, job.created), reverse=True)
+        keep = set()
+        for index, job in enumerate(terminal):
+            age = now - (job.finished or job.created)
+            if index < JOB_MAX_TERMINAL and age <= JOB_RETENTION_SECONDS:
+                keep.add(job.id)
+        for job in terminal:
+            if job.id in keep:
+                continue
+            target = job.dir.resolve()
+            if target.parent != self.root.resolve():
+                continue
+            shutil.rmtree(target, ignore_errors=True)
+            self.jobs.pop(job.id, None)
 
     def submit(self, kind, project_dict, area=None, world=None):
         if kind not in ("preview", "generate"):
@@ -164,3 +194,4 @@ class JobManager:
         j.finished = time.time()
         j.save()
         j.emit("status", status=j.status, error=j.error, result=j.result)
+        self._prune_terminal_jobs()

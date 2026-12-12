@@ -110,7 +110,17 @@ def register(app, A, cfg, jobs, worlds, safe_name):
                 if await request.is_disconnected():
                     return
                 with job.lock:
+                    oldest = job.events[0]["seq"] if job.events else job.event_seq + 1
+                    latest = job.event_seq
+                    stale_cursor = last < oldest - 1 or last > latest
+                    if stale_cursor:
+                        last = oldest - 1 if last < oldest - 1 else latest
+                        reset_summary = job.summary()
+                    else:
+                        reset_summary = None
                     new = [event for event in job.events if event["seq"] > last]
+                if reset_summary is not None:
+                    yield f"event: reset\\ndata: {json.dumps(reset_summary, ensure_ascii=False)}\\n\\n"
                 for event in new:
                     last = event["seq"]
                     yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"

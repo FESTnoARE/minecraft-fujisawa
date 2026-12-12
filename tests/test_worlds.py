@@ -227,3 +227,37 @@ def test_world_write_refuses_while_a_stray_server_runs(store):
     with pytest.raises(WorldError, match="2044"):
         ws.job_hooks()["before_commit"]("Main")
     assert not bds.held  # nothing stays held: the start button works again
+
+
+def test_snapshot_releases_save_hold_when_save_query_fails(store, monkeypatch):
+    ws, bds, _ = store
+    bds.state = "running"
+    calls = []
+
+    def query(cmd, pattern, timeout=10):
+        calls.append(cmd)
+        if cmd == "save query":
+            raise RuntimeError("simulated save query failure")
+        return None
+
+    monkeypatch.setattr(bds, "query", query)
+    with pytest.raises(RuntimeError, match="simulated save query failure"):
+        ws._snapshot_files("Main")
+    assert calls[0] == "save hold"
+    assert "save resume" in bds.sent
+
+
+def test_snapshot_releases_save_hold_when_file_walk_fails(store, monkeypatch):
+    import regionmap.bds.worlds as worlds_module
+
+    ws, bds, _ = store
+    bds.state = "running"
+    monkeypatch.setattr(bds, "query", lambda *args, **kwargs: None)
+
+    def broken_walk(_path):
+        raise OSError("simulated disk error")
+
+    monkeypatch.setattr(worlds_module.os, "walk", broken_walk)
+    with pytest.raises(OSError, match="simulated disk error"):
+        ws._snapshot_files("Main")
+    assert "save resume" in bds.sent
