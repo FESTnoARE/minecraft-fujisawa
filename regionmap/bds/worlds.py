@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import zipfile
+import uuid
 from pathlib import Path
 
 from .. import params as P
@@ -21,7 +22,7 @@ from .manager import write_properties
 
 META = "regionmap.json"
 THUMB = "regionmap_preview.png"
-MAX_IMPORT_BYTES = 20e9
+MAX_IMPORT_BYTES = 20 * 1024**3
 MAX_IMPORT_FILES = 200000
 PROPERTY_KEYS = {"server-name", "gamemode", "force-gamemode", "difficulty", "allow-cheats", "max-players",
                  "view-distance", "tick-distance", "player-idle-timeout", "default-player-permission-level",
@@ -68,8 +69,20 @@ class WorldStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.backups = cfg.data / "backups"
         self.lock = threading.RLock()
+        # Recover interrupted replacement transactions before serving world operations.
+        for old in self.root.glob(".rollback-*"):
+            target_name, _, _ = old.name[len(".rollback-"):].rpartition("-")
+            target = self.root / target_name
+            if target_name and not target.exists():
+                try:
+                    os.replace(old, target)
+                except OSError:
+                    continue
+            else:
+                shutil.rmtree(old, ignore_errors=True)
         for old in self.root.glob(TRASH + "*"):  # deletes cut short by a restart
             shutil.rmtree(old, ignore_errors=True)
+        self.import_slots = threading.BoundedSemaphore(1)
         bds.on_spawn.append(self._on_spawn)
         bds.on_started.append(self._on_started)
         if hasattr(bds, "on_before_start"):
@@ -375,8 +388,9 @@ class WorldStore:
         if target == self.bds.active_world() and self.bds.state in ("running", "starting"):
             raise WorldError("サーバーで使用中のワールドには上書きで戻せません。別名で戻すか、先に切り替えてください")
         if self.exists(target):
+            # Preserve the pre-restore snapshot, but let import_file perform an atomic
+            # staged replacement so a failed promotion never destroys the current world.
             self.backup(target, "before-restore")
-            shutil.rmtree(self.path(target))
         return self.import_file(src, target, overwrite=True)
 
     def _backup_loop(self):
@@ -406,11 +420,11 @@ class WorldStore:
         return name
 
     def import_file(self, zpath, name=None, overwrite=False):
-        """Validate and extract a .mcworld / zip. Returns the world name."""
+        """Validate, stage, and atomically promote a .mcworld / zip."""
         zpath = Path(zpath)
         try:
             z = zipfile.ZipFile(zpath)
-        except zipfile.BadZipFile:
+        except (zipfile.BadZipFile, OSError):
             raise WorldError("zip / .mcworld ではありません")
         with z:
             infos = z.infolist()
@@ -421,14 +435,26 @@ class WorldStore:
                 raise WorldError("展開後の大きさが上限を超えます")
             if total > shutil.disk_usage(self.root).free * 0.8:
                 raise WorldError("ディスクの空きが足りません")
-            names = [i.filename for i in infos]
+            names = []
+            seen = set()
             for i in infos:
-                n = i.filename.replace("\\", "/")
-                if n.startswith("/") or re.match(r"^[A-Za-z]:", n) or ".." in n.split("/"):
+                n = i.filename.replace("\\\\", "/")
+                normalized = n.rstrip("/")
+                if (not n or n.startswith("/") or re.match(r"^[A-Za-z]:", n)
+                        or any(part in ("", ".", "..") for part in n.rstrip("/").split("/"))):
                     raise WorldError(f"不正なパスが含まれています: {i.filename}")
+                key = normalized.casefold()
+                if key in seen:
+                    raise WorldError(f"重複したファイル名が含まれています: {i.filename}")
+                seen.add(key)
+                if i.flag_bits & 0x1:
+                    raise WorldError("暗号化された zip は取り込めません")
                 mode = (i.external_attr >> 16) & 0o170000
-                if mode == stat.S_IFLNK:
-                    raise WorldError("シンボリックリンクは取り込めません")
+                if mode not in (0, stat.S_IFREG, stat.S_IFDIR):
+                    raise WorldError("特殊ファイルは取り込めません")
+                if i.file_size > 1024 * 1024 and i.file_size > max(i.compress_size, 1) * 1000:
+                    raise WorldError("圧縮率が高すぎるファイルが含まれています")
+                names.append(n)
             # level.dat at the root, or inside a single top folder
             prefix = ""
             if "level.dat" not in names:
@@ -443,14 +469,16 @@ class WorldStore:
                 inner = z.read(prefix + "levelname.txt").decode("utf-8", "replace").strip() \
                     if prefix + "levelname.txt" in names else zpath.stem
                 name = self.unique_name(inner)
-            elif self.exists(name) and not overwrite:
-                raise WorldError("同じ名前のワールドがあります")
             target = self.path(name)
+            if target.exists() and not overwrite:
+                raise WorldError("同じ名前のワールドがあります")
+            if target.exists() and name == self.bds.active_world() and self.bds.state in ("running", "starting"):
+                raise WorldError("サーバーで使用中のワールドには上書きできません")
             tmpdir = Path(tempfile.mkdtemp(prefix="rm_import_", dir=self.root))
-            written = 0
+            rollback = None
             try:
-                for i in infos:
-                    n = i.filename.replace("\\", "/")
+                written = 0
+                for i, n in zip(infos, names):
                     if not n.startswith(prefix) or n.endswith("/"):
                         continue
                     rel = n[len(prefix):]
@@ -459,20 +487,30 @@ class WorldStore:
                         raise WorldError("不正なパスが含まれています")
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     with z.open(i) as src, open(dest, "wb") as out:
-                        # count real bytes: headers can lie about the uncompressed size
                         while chunk := src.read(1 << 20):
                             written += len(chunk)
                             if written > total or written > MAX_IMPORT_BYTES:
                                 raise WorldError("展開後の大きさが申告と違います(不正な zip の可能性があります)")
                             out.write(chunk)
+                (tmpdir / "levelname.txt").write_text(name, encoding="utf-8")
                 if target.exists():
-                    shutil.rmtree(target)
-                os.replace(tmpdir, target)
+                    rollback = self.root / f".rollback-{name}-{uuid.uuid4().hex}"
+                    os.replace(target, rollback)
+                try:
+                    os.replace(tmpdir, target)
+                except BaseException:
+                    if rollback is not None and rollback.exists() and not target.exists():
+                        os.replace(rollback, target)
+                        rollback = None
+                    raise
+                if rollback is not None:
+                    shutil.rmtree(rollback, ignore_errors=True)
             finally:
                 if tmpdir.exists():
                     shutil.rmtree(tmpdir, ignore_errors=True)
-        (target / "levelname.txt").write_text(name, encoding="utf-8")
-        return name
+                # A rollback directory is intentionally retained if recovery itself
+                # failed; __init__ will restore it on the next startup.
+            return name
 
     # ---------------------------------------------------------------- copy / rename / delete
     def copy(self, name, new):

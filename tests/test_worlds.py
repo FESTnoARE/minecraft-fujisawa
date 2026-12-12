@@ -261,3 +261,71 @@ def test_snapshot_releases_save_hold_when_file_walk_fails(store, monkeypatch):
     with pytest.raises(OSError, match="simulated disk error"):
         ws._snapshot_files("Main")
     assert "save resume" in bds.sent
+
+
+
+def test_import_overwrite_is_failure_atomic(store, monkeypatch, tmp_path):
+    ws, _, _ = store
+    target = ws.path("Other")
+    original = (target / "levelname.txt").read_bytes()
+    archive = _zip(tmp_path / "replacement.zip", {
+        "level.dat": b"new-level",
+        "db/CURRENT": b"new-current",
+    })
+    real_replace = os.replace
+
+    def fail_promotion(src, dst):
+        if Path(src).name.startswith("rm_import_") and Path(dst) == target:
+            raise OSError("simulated promotion failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr("regionmap.bds.worlds.os.replace", fail_promotion)
+    with pytest.raises(OSError, match="simulated promotion failure"):
+        ws.import_file(archive, "Other", overwrite=True)
+    assert target.exists()
+    assert (target / "levelname.txt").read_bytes() == original
+    assert (target / "level.dat").read_bytes() == (TEMPLATE / "level.dat").read_bytes()
+    assert not list(ws.root.glob(".rollback-*"))
+    assert not list(ws.root.glob("rm_import_*"))
+
+
+def test_import_rejects_duplicate_and_special_entries(store, tmp_path):
+    ws, _, _ = store
+    duplicate = tmp_path / "duplicate.zip"
+    with zipfile.ZipFile(duplicate, "w") as z:
+        z.writestr("level.dat", b"x")
+        z.writestr("LEVEL.DAT", b"y")
+        z.writestr("db/CURRENT", b"x")
+    with pytest.raises(WorldError, match="重複"):
+        ws.import_file(duplicate)
+
+    special = tmp_path / "special.zip"
+    with zipfile.ZipFile(special, "w") as z:
+        info = zipfile.ZipInfo("level.dat")
+        info.external_attr = (stat.S_IFIFO | 0o600) << 16
+        z.writestr(info, b"x")
+        z.writestr("db/CURRENT", b"x")
+    with pytest.raises(WorldError, match="特殊ファイル"):
+        ws.import_file(special)
+
+
+def test_restore_preserves_existing_world_when_archive_is_invalid(store):
+    ws, _, _ = store
+    backup_dir = ws.backups / "Other"
+    backup_dir.mkdir(parents=True)
+    invalid = backup_dir / "broken.mcworld"
+    invalid.write_bytes(b"not a zip")
+    before = (ws.path("Other") / "levelname.txt").read_bytes()
+    with pytest.raises(WorldError):
+        ws.restore("Other", invalid.name)
+    assert ws.path("Other").exists()
+    assert (ws.path("Other") / "levelname.txt").read_bytes() == before
+
+
+def test_import_slot_is_exclusive(store):
+    ws, _, _ = store
+    assert ws.import_slots.acquire(blocking=False)
+    try:
+        assert not ws.import_slots.acquire(blocking=False)
+    finally:
+        ws.import_slots.release()

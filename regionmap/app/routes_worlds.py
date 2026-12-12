@@ -3,6 +3,7 @@
 import asyncio
 import shutil
 import tempfile
+import shutil
 from pathlib import Path
 
 from fastapi import File, HTTPException, Request, UploadFile
@@ -10,6 +11,9 @@ from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
 from ..bds.worlds import WorldError
+
+MAX_WORLD_UPLOAD_BYTES = 8 * 1024**3
+UPLOAD_FREE_SPACE_RESERVE = 512 * 1024**2
 
 
 def register(app, A, cfg, worlds, jobs, safe_name):
@@ -53,16 +57,30 @@ def register(app, A, cfg, worlds, jobs, safe_name):
                             background=BackgroundTask(shutil.rmtree, out.parent, True))
 
     @app.post("/api/worlds/import", dependencies=deps)
-    async def import_world(file: UploadFile = File(...), name: str = None):
-        tmpdir = Path(tempfile.mkdtemp(prefix="rm_upload_", dir=cfg.data))
+    async def import_world(request: Request, file: UploadFile = File(...), name: str = None):
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > MAX_WORLD_UPLOAD_BYTES + 1024 * 1024:
+                    raise HTTPException(413, "ファイルが大きすぎます")
+            except ValueError:
+                raise HTTPException(400, "Content-Length が不正です")
+        if shutil.disk_usage(cfg.data).free < UPLOAD_FREE_SPACE_RESERVE:
+            raise HTTPException(507, "ディスクの空き容量が不足しています")
+        if not worlds.import_slots.acquire(blocking=False):
+            raise HTTPException(429, "別のワールドをインポート中です。完了してから再試行してください")
+        tmpdir = None
         try:
+            tmpdir = Path(tempfile.mkdtemp(prefix="rm_upload_", dir=cfg.data))
             dest = tmpdir / "upload.zip"
             size = 0
             with open(dest, "wb") as out:
                 while chunk := await file.read(1 << 20):
                     size += len(chunk)
-                    if size > 8e9:
+                    if size > MAX_WORLD_UPLOAD_BYTES:
                         raise HTTPException(413, "ファイルが大きすぎます")
+                    if shutil.disk_usage(tmpdir).free < len(chunk) + UPLOAD_FREE_SPACE_RESERVE:
+                        raise HTTPException(507, "アップロード中にディスクの空き容量が不足しました")
                     out.write(chunk)
             try:
                 n = await asyncio.to_thread(worlds.import_file, dest, safe_name(name) if name else None)
@@ -70,7 +88,10 @@ def register(app, A, cfg, worlds, jobs, safe_name):
                 raise err(ex)
             return {"ok": True, "name": n}
         finally:
-            shutil.rmtree(tmpdir, ignore_errors=True)
+            await file.close()
+            if tmpdir is not None:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+            worlds.import_slots.release()
 
     @app.post("/api/worlds/{name}/copy", dependencies=deps)
     async def copy(name: str, request: Request):
