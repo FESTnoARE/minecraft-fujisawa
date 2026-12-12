@@ -1,4 +1,6 @@
 import pytest
+
+pytestmark = pytest.mark.integration
 from fastapi.testclient import TestClient
 
 from regionmap.app.config import AppConfig

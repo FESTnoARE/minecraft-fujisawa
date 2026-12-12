@@ -31,3 +31,7 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "integration: tests that exercise the application through public interfaces",
+    "unit: isolated tests for services and domain logic",
+]
