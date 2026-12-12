@@ -28,6 +28,7 @@ from PIL import Image
 from scipy import ndimage as ndi
 
 from .cachefile import atomic_write
+from .http import RequestCancelled, get_response_bytes
 
 CACHE = Path(os.environ.get("REGIONMAP_DATA", Path(__file__).resolve().parents[2] / "data")) / "aerial"
 UA = {"User-Agent": "RegionMap/0.1 (+local Minecraft map generator)"}
@@ -89,23 +90,34 @@ def classify(rgb):
     return counts.argmax(axis=0).astype(np.uint8)
 
 
-def download(src, z, x, y):
+def download(src, z, x, y, cancel=None):
     """(HTTP status or None, body) of one photo tile, retried on network errors."""
     url = SOURCES[src]["url"].format(z=z, x=x, y=y)
-    r = None
+    status = None
+    content = b""
     for attempt in range(4):
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("cancelled")
         try:
-            r = requests.get(url, timeout=30, headers=UA)
-            if r.status_code in (200, 404, 204):
+            status, content = get_response_bytes(
+                requests.get, url, headers=UA, cancel=cancel,
+                timeout=(10, 15), max_bytes=8 * 1024 * 1024,
+            )
+            if status in (200, 404, 204):
                 break
+        except RequestCancelled:
+            raise
         except requests.RequestException:
             pass
-        time.sleep(2 * (attempt + 1))
+        if cancel is not None and cancel.wait(2 * (attempt + 1)):
+            raise InterruptedError("cancelled")
+        if cancel is None:
+            time.sleep(2 * (attempt + 1))
     time.sleep(0.05)  # be gentle with the tile servers
-    return (None, b"") if r is None else (r.status_code, r.content)
+    return status, content
 
 
-def class_tile(src, z, x, y, fetch=True):
+def class_tile(src, z, x, y, fetch=True, cancel=None):
     """Classified tile (256 x 256 uint8) or None when the photo does not exist / is not cached."""
     key = (src, z, x, y)
     with _lock:
@@ -118,7 +130,7 @@ def class_tile(src, z, x, y, fetch=True):
         data = path.read_bytes()
         arr = np.asarray(Image.open(io.BytesIO(data))) if data else None
     elif fetch:
-        status, content = download(src, z, x, y)
+        status, content = download(src, z, x, y, cancel=cancel)
         if status == 200 and content:
             try:
                 rgb = np.asarray(Image.open(io.BytesIO(content)).convert("RGB"))
@@ -173,7 +185,7 @@ def prefetch(src, z, bboxes, progress=None, cancel=None):
     for k, (x, y) in enumerate(todo):
         if cancel is not None and cancel.is_set():
             raise InterruptedError("cancelled")
-        class_tile(src, z, x, y)
+        class_tile(src, z, x, y, cancel=cancel)
         if progress and (k % 20 == 0 or k == len(todo) - 1):
             progress(k + 1, len(todo))
     return len(todo)

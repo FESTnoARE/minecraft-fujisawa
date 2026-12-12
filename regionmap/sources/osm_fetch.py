@@ -13,6 +13,7 @@ from pathlib import Path
 import requests
 
 from .cachefile import atomic_write
+from .http import RequestCancelled, ResponseTooLarge, get_response_bytes
 
 CACHE = Path(os.environ.get("REGIONMAP_DATA", Path(__file__).resolve().parents[2] / "data")) / "osm"
 ENDPOINTS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
@@ -36,6 +37,7 @@ _preferred = [0]  # index of the endpoint that answered last
 # whenever the server is busy, while a small declaration for a small cell is accepted.
 QUERY_TIMEOUT = 90
 QUERY_MAXSIZE = 64 * 1024 * 1024
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 
 
 class _TooBig(Exception):
@@ -155,9 +157,12 @@ def _fetch_cell(cell, log=None, cancel=None, layer="features"):
     for attempt in range(MAX_ATTEMPTS):
         url = ENDPOINTS[idx]
         try:
-            r = requests.post(url, data={"data": q}, timeout=(15, 300), headers=UA)
-            if r.status_code == 200:
-                data = r.json()
+            status, body = get_response_bytes(
+                requests.post, url, data={"data": q}, headers=UA, cancel=cancel,
+                timeout=(10, 15), max_bytes=MAX_RESPONSE_BYTES,
+            )
+            if status == 200:
+                data = json.loads(body.decode("utf-8"))
                 remark = data.get("remark", "")
                 if "out of memory" in remark or "Query run out of memory" in remark:
                     if log:
@@ -167,7 +172,11 @@ def _fetch_cell(cell, log=None, cancel=None, layer="features"):
                     raise ValueError(remark[:120])
                 _preferred[0] = idx
                 return data
-            errors.append(f"{url.split('/')[2]}: HTTP {r.status_code}")
+            errors.append(f"{url.split('/')[2]}: HTTP {status}")
+        except RequestCancelled:
+            raise
+        except ResponseTooLarge as ex:
+            raise OverpassError("OpenStreetMap の応答サイズが上限を超えました。") from ex
         except (requests.RequestException, ValueError) as ex:
             errors.append(f"{url.split('/')[2]}: {type(ex).__name__}")
         if log:
@@ -178,9 +187,10 @@ def _fetch_cell(cell, log=None, cancel=None, layer="features"):
             idx = (idx + 1) % len(ENDPOINTS)  # overloaded / timed out: try the next server
             wait = min(90, 5 * (1 + attempt // len(ENDPOINTS)))
         for _ in range(int(wait)):
-            if cancel is not None and cancel.is_set():
+            if cancel is not None and cancel.wait(1):
                 raise InterruptedError("cancelled")
-            time.sleep(1)
+            if cancel is None:
+                time.sleep(1)
     raise OverpassError("OpenStreetMap のデータ取得サーバー(Overpass)が混雑していて取得できませんでした。"
                         "取得できた分は保存してあるので、しばらくしてからジョブを「再開」してください。"
                         f"(最後のエラー: {'; '.join(errors[-3:])})")

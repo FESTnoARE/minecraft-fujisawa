@@ -139,6 +139,7 @@ def prepare(project, job_dir, log=print, cancel=None):
     if fpath.exists():
         return fpath
     dem = make_dem(project)
+    dem.cancel = cancel
     log(f"elevation source: {dem.name}")
     field = None
     if project.region.mode == "landmarks":

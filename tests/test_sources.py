@@ -82,17 +82,23 @@ def test_osm_cells_are_world_aligned():
 
 class _Resp:
     def __init__(self, code, data=None):
+        import json
         self.status_code, self._d = code, data or {}
+        self.headers = {}
+        self._body = json.dumps(self._d).encode()
 
-    def json(self):
-        return self._d
+    def iter_content(self, chunk_size=65536):
+        yield self._body
+
+    def close(self):
+        pass
 
 
 def test_osm_split_and_rate_limit(monkeypatch):
     from regionmap.sources import osm_fetch as F
     calls = []
 
-    def post(url, data, timeout, headers):
+    def post(url, data, timeout, headers, stream=False):
         calls.append(url)
         q = data["data"]
         if len(calls) == 1:

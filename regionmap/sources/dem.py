@@ -18,6 +18,7 @@ import numpy as np
 import requests
 
 from .cachefile import atomic_write
+from .http import RequestCancelled, get_response_bytes
 from PIL import Image
 
 CACHE = Path(os.environ.get("REGIONMAP_DATA", Path(__file__).resolve().parents[2] / "data")) / "dem"
@@ -77,7 +78,7 @@ class TileSet:
     def __init__(self, name, url, zoom, decode):
         self.name, self.url, self.zoom, self.decode = name, url, zoom, decode
 
-    def tile(self, x, y):
+    def tile(self, x, y, cancel=None):
         key = (self.name, self.zoom, x, y)
         cached, found = _cache_get(key)
         if found:
@@ -86,25 +87,36 @@ class TileSet:
         if path.exists():
             data = path.read_bytes()
         else:
-            r = None
+            url = self.url.format(z=self.zoom, x=x, y=y)
+            data = b""
+            status = None
             for attempt in range(5):
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError("cancelled")
                 try:
-                    r = requests.get(self.url.format(z=self.zoom, x=x, y=y), timeout=30, headers=UA)
-                    if r.status_code in (200, 404):
+                    status, data = get_response_bytes(
+                        requests.get, url, headers=UA, cancel=cancel,
+                        timeout=(10, 15), max_bytes=2 * 1024 * 1024,
+                    )
+                    if status in (200, 404):
                         break
+                except RequestCancelled:
+                    raise
                 except requests.RequestException:
                     pass
-                time.sleep(2 * (attempt + 1))
-            if r is None or r.status_code not in (200, 404):
+                if cancel is not None and cancel.wait(2 * (attempt + 1)):
+                    raise InterruptedError("cancelled")
+                if cancel is None:
+                    time.sleep(2 * (attempt + 1))
+            if status not in (200, 404):
                 raise RuntimeError(f"failed to download {self.name} {self.zoom}/{x}/{y}")
-            data = r.content if r.status_code == 200 else b""
             atomic_write(path, data)  # empty file = tile does not exist
             time.sleep(0.03)
         t = self.decode(data) if data else None
         _cache_put(key, t)
         return t
 
-    def sample(self, lat, lon):
+    def sample(self, lat, lon, cancel=None):
         z = self.zoom
         n = 2**z
         px = (lon + 180.0) / 360.0 * n * 256.0 - 0.5
@@ -114,7 +126,7 @@ class TileSet:
         mosaic = np.full((y1 - y0, x1 - x0), np.nan, dtype=np.float32)
         for tx in range(x0 // 256, (x1 - 1) // 256 + 1):
             for ty in range(y0 // 256, (y1 - 1) // 256 + 1):
-                t = self.tile(tx, ty)
+                t = self.tile(tx, ty, cancel=cancel)
                 if t is None:
                     continue
                 gx, gy = tx * 256, ty * 256
@@ -160,7 +172,7 @@ class DEM:
                 break
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
-                vals = ts.sample(lat, lon)
+                vals = ts.sample(lat, lon, cancel=getattr(self, "cancel", None))
             out[need] = vals[need]
         return out
 
