@@ -67,8 +67,8 @@ def register(app, A, bds, worlds):
                     return
                 for s, t, line in bds.logs_since(last):
                     last = s
-                    yield f"event: line\\ndata: {json.dumps({'seq': s, 't': t, 'line': line}, ensure_ascii=False)}\\n\\n"
-                yield f"event: status\\ndata: {json.dumps(bds.status(), ensure_ascii=False)}\\n\\n"
+                    yield f"event: line\ndata: {json.dumps({'seq': s, 't': t, 'line': line}, ensure_ascii=False)}\n\n"
+                yield f"event: status\ndata: {json.dumps(bds.status(), ensure_ascii=False)}\n\n"
                 await asyncio.sleep(1.0)
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
