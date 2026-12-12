@@ -37,7 +37,7 @@ def test_content_length_rejected_before_streaming():
 def test_cancellation_during_stream_closes_response():
     cancel = threading.Event()
     response = Response([b"first", b"second"])
-    def chunks():
+    def chunks(chunk_size=65536):
         yield b"first"
         cancel.set()
         yield b"second"
