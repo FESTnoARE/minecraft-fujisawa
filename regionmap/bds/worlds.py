@@ -276,7 +276,7 @@ class WorldStore:
                 line = None
                 for _ in range(30):
                     line = self.bds.query(
-                        "save query", r"\\S+/(db/\\S+|level\\.dat):\\d+", timeout=2
+                        "save query", r"\S+/(db/\S+|level\.dat):\d+", timeout=2
                     )
                     if line:
                         break
@@ -310,16 +310,18 @@ class WorldStore:
                     print(f"save resume failed after snapshot error: {resume_error}", flush=True)
             raise
 
+
     def export(self, name, dest=None):
         """Write <name>.mcworld; returns its path. Works while the server is running."""
         if not self.exists(name):
             raise WorldError("ワールドがありません")
         with self.lock:
             files, held = self._snapshot_files(name)
-            out = Path(dest) if dest else Path(tempfile.mkdtemp(prefix="rm_export_")) / f"{name}.mcworld"
-            out.parent.mkdir(parents=True, exist_ok=True)
-            tmp = out.with_suffix(".part")
+            tmp = None
             try:
+                out = Path(dest) if dest else Path(tempfile.mkdtemp(prefix="rm_export_")) / f"{name}.mcworld"
+                out.parent.mkdir(parents=True, exist_ok=True)
+                tmp = out.with_suffix(".part")
                 with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
                     for rel, ap, ln in files:
                         if rel.endswith((".tmp", ".part")):
@@ -327,17 +329,19 @@ class WorldStore:
                         with open(ap, "rb") as fh:
                             data = fh.read() if ln is None else fh.read(ln)
                         z.writestr(rel, data)
+                tmp.replace(out)
+                return out
             except FileNotFoundError:
-                tmp.unlink(missing_ok=True)
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
                 raise WorldError("書き出し中にワールドのファイルが消えました(削除や生成と重なりました)")
             except BaseException:
-                tmp.unlink(missing_ok=True)
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
                 raise
             finally:
                 if held:
                     self.bds.command("save resume")
-            tmp.replace(out)
-            return out
 
     def backup(self, name, reason="manual"):
         with self.lock:

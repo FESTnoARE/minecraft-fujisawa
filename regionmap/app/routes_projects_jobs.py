@@ -120,7 +120,7 @@ def register(app, A, cfg, jobs, worlds, safe_name):
                         reset_summary = None
                     new = [event for event in job.events if event["seq"] > last]
                 if reset_summary is not None:
-                    yield f"event: reset\\ndata: {json.dumps(reset_summary, ensure_ascii=False)}\\n\\n"
+                    yield f"event: reset\ndata: {json.dumps(reset_summary, ensure_ascii=False)}\n\n"
                 for event in new:
                     last = event["seq"]
                     yield f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
