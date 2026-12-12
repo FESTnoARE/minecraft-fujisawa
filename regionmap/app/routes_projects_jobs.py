@@ -6,7 +6,6 @@ import json
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from .. import params as P
 from ..region import Region
 from .projects import ProjectNotFoundError, ProjectService, build_project
 
